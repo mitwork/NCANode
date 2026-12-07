@@ -1,9 +1,9 @@
 [versions]
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 springBoot = "4.2.0"
 springDependencyManagement = "1.1.7"
 kotest = "6.2.7"
-mockk = "1.14.12"
+mockk = "1.14.13"
 
 [libraries]
 kotest-runner = { module = "io.kotest:kotest-runner-junit5", version.ref = "kotest" }
