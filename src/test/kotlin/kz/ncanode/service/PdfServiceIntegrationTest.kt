@@ -1,5 +1,6 @@
 package kz.ncanode.service
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -11,6 +12,7 @@ import kz.ncanode.dto.request.PdfSignRequest
 import kz.ncanode.dto.request.PdfVerifyBatchRequest
 import kz.ncanode.dto.request.PdfVerifyRequest
 import kz.ncanode.dto.request.SignerRequest
+import kz.ncanode.exception.ClientException
 import kz.ncanode.exception.NoSignaturesFoundException
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
@@ -110,6 +112,16 @@ class PdfServiceIntegrationTest(
         verification.valid shouldBe false
     }
 
+    test("a document that is not a PDF is a client error, not a server failure") {
+        // Раньше IOException разбора уходил в общий catch и становился 500.
+        val notPdf = Base64.getEncoder().encodeToString("definitely not a pdf".toByteArray())
+        shouldThrow<ClientException> { pdfService.verify(PdfVerifyRequest().apply { pdf = notPdf }) }
+        shouldThrow<ClientException> {
+            pdfService.sign(PdfSignRequest().apply { pdf = notPdf; signers = listOf(signerOf("individual_valid.p12")) })
+        }
+        shouldThrow<ClientException> { pdfService.verify(PdfVerifyRequest().apply { pdf = "###not-base64###" }) }
+    }
+
     test("verify on unsigned PDF throws NoSignaturesFoundException") {
         val ex = try {
             pdfService.verify(PdfVerifyRequest().apply { pdf = unsignedPdfBase64 })
@@ -149,7 +161,8 @@ class PdfServiceIntegrationTest(
 
         response.results shouldHaveSize 3
         response.results[0].status shouldBe 200
-        response.results[1].status shouldBe 500
+        // Не-base64 — ошибка во входных данных (раньше 500).
+        response.results[1].status shouldBe 400
         response.results[2].status shouldBe 200
     }
 
