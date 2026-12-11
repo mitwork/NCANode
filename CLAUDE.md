@@ -19,7 +19,7 @@
   health indicator). Сохранена для возможности PR'а в upstream
   ncanode-kz/NCANode (бывший malikzh/NCANode). v4 в upstream не пойдёт
   (другой язык).
-- **Состояние v4:** functional + 547 тестов (+22 эталона NCALayer, когда
+- **Состояние v4:** functional + 561 тест (+22 эталона NCALayer, когда
   боевая PKI отвечает) / **90% coverage**.
   CI/CD обновлён под Java 25 + actions из demo-pki-center.
   Batch endpoints (issue #212) реализованы для всех сервисов.
@@ -147,7 +147,9 @@ AdES-атрибутов.
 
 Старые `/cms/*`, `/xml/*`, `/pdf/*` **не легаси** — работают как раньше.
 Новые сервисы ходят в них через швы с дефолтным параметром `prepare`
-(без аргумента — прежний путь один в один).
+(без аргумента — прежний путь один в один). Обратное направление тоже есть:
+с полем уровня в форме NCANode 3.5 (`cadesLevel`/`xadesLevel`/`padesLevel`)
+старые эндпойнты отдают подпись новым сервисам — quirk #51.
 
 Batch есть у всех трёх — см. таблицу в разделе «Batch endpoints».
 
@@ -221,7 +223,7 @@ NCA SDK 2.0 test pack, заменить p12 в `p12/`, сверить новый
 ⚠️ Статус ключа сверять с OCSP, а не по имени файла в SDK: НУЦ перевыпускает
 ключи, и в папках `valid` SDK лежат уже отозванные (quirk #48).
 
-547 тестов (+22 эталона NCALayer, когда боевая PKI отвечает) /
+561 тест (+22 эталона NCALayer, когда боевая PKI отвечает) /
 **90% line coverage**.
 
 ## test.pki.gov.kz — официальная тестовая PKI
@@ -248,7 +250,7 @@ http://test.pki.gov.kz/tsp/
 
 ```bash
 ./gradlew bootJar                # сборка
-./gradlew test                   # 547 тестов + JaCoCo report
+./gradlew test                   # 561 тест + JaCoCo report
 ./gradlew test jacocoTestReport  # явно
 
 java -jar build/libs/NCANode-4.0.0-SNAPSHOT.jar  # запуск приложения
@@ -1433,9 +1435,50 @@ in a document»: PDFBox допускает одну подпись на сохр
 
 Не перенесено (и почему): health-индикатор CA — функциональность, а не баг;
 разбор полного CRL в `X509CRL` при встраивании материала LT (память) —
-отдельная задача; совместимость запросов с клиентами апстрима 3.5
-(`cadesLevel`/`xadesLevel`/`padesLevel`, `/cms/extend`, `/pdf/extend`,
-`/jws/sign/add`) — отдельный PR.
+отдельная задача; совместимость запросов с клиентами апстрима 3.5 — сделана
+отдельно, quirk #51.
+
+### 51. Запросы в форме NCANode 3.5: поля уровня в старых эндпойнтах
+Апстрим ввёл AdES-уровни не отдельными эндпойнтами, а полями старых:
+`cadesLevel` в `/cms/sign`, `xadesLevel` (+ `tsaPolicy`) в `/xml/sign`,
+`padesLevel` в `/pdf/sign`, плюс `POST /cms/extend`, `POST /pdf/extend`,
+`POST /jws/sign/add`. У нас эти поля **молча игнорировались** — Jackson 3
+пропускает неизвестные свойства, — и клиент апстрима, попросивший LT, получал
+простую подпись с 200. Хуже отказа: ошибку не видно, пока подпись не понадобится
+через годы.
+
+Перевод — `UpstreamCompatService`: запрос апстрима → наш `/cades|xades|pades`,
+ответ — в форме старого эндпойнта (`cms`/`xml`/`pdf`). Слой отдельный, потому
+что `CadesService` и прочие сами стоят на `CmsService`/`XmlService`/`PdfService`
+(делегирование изнутри дало бы цикл бинов). Ветвление — в контроллерах: поле
+уровня `null` → прежний путь один в один. `/cms/extend` и `/pdf/extend` берут
+наши `CadesExtendRequest`/`PadesExtendRequest`, имена полей апстрима — через
+`@JsonAlias("cadesLevel")` / `@JsonAlias("padesLevel")` на `level`.
+
+Где сознательно расходимся с апстримом:
+- **Повторный extend до достигнутого уровня**: апстрим возвращает подпись как
+  есть, наш `/cades/extend` — 400. На путях апстрима — его поведение
+  (`extend(..., keepIfReached = true)`), на наших — прежний 400.
+- **Доподписание с `cadesLevel`**: апстрим отвечает 400, у нас выполняется как
+  `PATCH /cades/sign` — возможность есть, отказывать незачем.
+- **`xadesLevel` + `referenceUri`** — 400: наш XAdES подписывает документ
+  целиком, а частичное покрытие наша же проверка отвергла бы.
+- **AdES-полей в ответах старых `verify` нет** — для этого `/cades|xades|pades/verify`.
+  В `CmsSignerInfo` апстрима поле называется `status` — у нас `status` занят
+  HTTP-кодом (quirk #3), повторять нельзя.
+- `/cms/sign/add` больше не помечен deprecated: в апстриме 3.5 это основной
+  путь доподписания, удалять его в v5 значило бы ломать его клиентов.
+
+`openapi.yml` правится руками: `generateOpenApiDocs` теряет вписанные вручную
+описания (`policies`, `UID`, `multiSignable`, `referenceUri`) и `@JsonAlias` не
+показывает. Покрытие — `UpstreamCompatHttpTest` (HTTP, тело запроса дословно
+как у клиента апстрима, уровень проверяется нашими AdES-сервисами, а не по
+коду ответа) + маршрутизация в `*ControllerTest`.
+
+Попутно: `/cades/verify`, `/cades/extend` и `PATCH /cades/sign` на не-CMS
+отдавали 500 (сырое `CMSException`), хотя `/cms/verify` давно отвечает 400.
+Через `/cms/extend` туда теперь приходят клиенты апстрима — разбор контейнера
+сведён в `CadesService.parseCms` → `ClientException`.
 
 ## Что не покрыто тестами (≈441 line)
 

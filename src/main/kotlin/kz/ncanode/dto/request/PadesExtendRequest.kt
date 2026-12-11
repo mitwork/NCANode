@@ -1,5 +1,6 @@
 package kz.ncanode.dto.request
 
+import com.fasterxml.jackson.annotation.JsonAlias
 import jakarta.validation.constraints.NotEmpty
 import kz.ncanode.dto.ades.AdesLevel
 import kz.ncanode.dto.tsp.TsaPolicy
@@ -17,7 +18,11 @@ class PadesExtendRequest {
     @NotEmpty
     var pdf: String = ""
 
-    /** Требуемый уровень: LT или LTA. */
+    /**
+     * Требуемый уровень: LT или LTA. `padesLevel` — имя поля в
+     * `POST /pdf/extend` апстрима (NCANode 3.5).
+     */
+    @field:JsonAlias("padesLevel")
     var level: AdesLevel = AdesLevel.LT
 
     /** Политика TSA; применяется к добавляемым меткам. */

@@ -18,7 +18,11 @@ import kz.ncanode.dto.response.CmsExtractBatchResponse
 import kz.ncanode.dto.response.CmsResponse
 import kz.ncanode.dto.response.CmsVerificationBatchResponse
 import kz.ncanode.dto.response.CmsVerificationResponse
+import kz.ncanode.dto.ades.AdesLevel
+import kz.ncanode.dto.request.CadesExtendRequest
+import kz.ncanode.dto.response.CadesResponse
 import kz.ncanode.service.CmsService
+import kz.ncanode.service.UpstreamCompatService
 
 /**
  * Прямые unit-вызовы методов CmsController — без Spring/MockMvc.
@@ -36,7 +40,7 @@ class CmsControllerTest : FunSpec({
         every { service.create(any()) } returns expected
 
         val request = CmsCreateRequest().apply { data = "AA==" }
-        val response = CmsController(service).sign(request)
+        val response = CmsController(service, mockk()).sign(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.cms shouldBe "BASE64-CMS"
@@ -48,21 +52,53 @@ class CmsControllerTest : FunSpec({
         every { service.addSigners(any()) } returns CmsResponse(cms = "CMS-WITH-EXTRA-SIGNER")
 
         val request = CmsCreateRequest().apply { cms = "ORIGINAL" }
-        val response = CmsController(service).signPatch(request)
+        val response = CmsController(service, mockk()).signPatch(request)
 
         response.body!!.cms shouldBe "CMS-WITH-EXTRA-SIGNER"
         verify(exactly = 1) { service.addSigners(request) }
     }
 
-    test("POST /cms/sign/add (deprecated alias) still works and delegates to addSigners") {
-        // Backward-compat для v3-клиентов upstream. До удаления в v5 поведение
-        // должно совпадать с PATCH /cms/sign.
+    test("POST /cms/sign with cadesLevel (NCANode 3.5) goes to the CAdES path, not CmsService") {
+        val service = mockk<CmsService>()
+        val compat = mockk<UpstreamCompatService>()
+        every { compat.cmsSign(any()) } returns CmsResponse(cms = "CADES")
+
+        val request = CmsCreateRequest().apply { data = "AA=="; cadesLevel = AdesLevel.T }
+        CmsController(service, compat).sign(request).body!!.cms shouldBe "CADES"
+        verify(exactly = 1) { compat.cmsSign(request) }
+        verify(exactly = 0) { service.create(any()) }
+    }
+
+    test("PATCH /cms/sign and POST /cms/sign/add with cadesLevel co-sign on the CAdES path") {
+        val service = mockk<CmsService>()
+        val compat = mockk<UpstreamCompatService>()
+        every { compat.cmsAddSigners(any()) } returns CmsResponse(cms = "CADES-COSIGNED")
+
+        val request = CmsCreateRequest().apply { cms = "ORIGINAL"; cadesLevel = AdesLevel.B }
+        val controller = CmsController(service, compat)
+        controller.signPatch(request).body!!.cms shouldBe "CADES-COSIGNED"
+        controller.signAdd(request).body!!.cms shouldBe "CADES-COSIGNED"
+        verify(exactly = 2) { compat.cmsAddSigners(request) }
+        verify(exactly = 0) { service.addSigners(any()) }
+    }
+
+    test("POST /cms/extend delegates to the compat layer") {
+        val compat = mockk<UpstreamCompatService>()
+        every { compat.cmsExtend(any()) } returns CadesResponse(cms = "EXTENDED", level = AdesLevel.LT)
+
+        val request = CadesExtendRequest().apply { cms = "CMS"; level = AdesLevel.LT }
+        CmsController(mockk(), compat).extend(request).body!!.cms shouldBe "EXTENDED"
+        verify(exactly = 1) { compat.cmsExtend(request) }
+    }
+
+    test("POST /cms/sign/add (upstream path) delegates to addSigners") {
+        // Путь апстрима (в 3.5 — основной для доподписания): поведение должно
+        // совпадать с PATCH /cms/sign.
         val service = mockk<CmsService>()
         every { service.addSigners(any()) } returns CmsResponse(cms = "CMS-WITH-EXTRA-SIGNER")
 
         val request = CmsCreateRequest().apply { cms = "ORIGINAL" }
-        @Suppress("DEPRECATION")
-        val response = CmsController(service).signAdd(request)
+        val response = CmsController(service, mockk()).signAdd(request)
 
         response.body!!.cms shouldBe "CMS-WITH-EXTRA-SIGNER"
         verify(exactly = 1) { service.addSigners(request) }
@@ -79,7 +115,7 @@ class CmsControllerTest : FunSpec({
             data = null
             revocationCheck = setOf(CertificateRevocation.OCSP)
         }
-        CmsController(service).verify(request)
+        CmsController(service, mockk()).verify(request)
 
         verify(exactly = 1) { service.verify("BASE64", null, /* OCSP */ true, /* CRL */ false) }
     }
@@ -89,7 +125,7 @@ class CmsControllerTest : FunSpec({
         every { service.verify(any(), any(), any(), any()) } returns CmsVerificationResponse(valid = true)
 
         val request = CmsVerifyRequest().apply { cms = "BASE64" }
-        CmsController(service).verify(request)
+        CmsController(service, mockk()).verify(request)
 
         verify(exactly = 1) { service.verify("BASE64", null, false, false) }
     }
@@ -108,7 +144,7 @@ class CmsControllerTest : FunSpec({
             data = listOf("AA==", "BB==")
             signers = listOf(SignerRequest().apply { key = "K"; password = "P" })
         }
-        val response = CmsController(service).signBatch(request)
+        val response = CmsController(service, mockk()).signBatch(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.results.size shouldBe 2
@@ -132,7 +168,7 @@ class CmsControllerTest : FunSpec({
             )
             revocationCheck = setOf(CertificateRevocation.OCSP)
         }
-        val response = CmsController(service).verifyBatch(request)
+        val response = CmsController(service, mockk()).verifyBatch(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.results.size shouldBe 2
@@ -152,7 +188,7 @@ class CmsControllerTest : FunSpec({
         val request = CmsExtractBatchRequest().apply {
             cms = listOf("CMS-1", "CMS-2")
         }
-        val response = CmsController(service).extractBatch(request)
+        val response = CmsController(service, mockk()).extractBatch(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.results.size shouldBe 2
@@ -164,7 +200,7 @@ class CmsControllerTest : FunSpec({
         every { service.extract(any()) } returns CmsDataResponse(data = "ORIGINAL-PAYLOAD")
 
         val request = CmsVerifyRequest().apply { cms = "BASE64" }
-        val response = CmsController(service).extract(request)
+        val response = CmsController(service, mockk()).extract(request)
 
         response.body!!.data shouldBe "ORIGINAL-PAYLOAD"
         verify(exactly = 1) { service.extract("BASE64") }

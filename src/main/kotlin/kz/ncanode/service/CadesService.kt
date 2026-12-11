@@ -255,8 +255,12 @@ class CadesService(
      *
      * Понижение и повторение — ошибка: уровень нельзя снять, а «повышение» до
      * уже достигнутого молча ничего не сделало бы.
+     *
+     * [keepIfReached] — поведение `POST /cms/extend` апстрима: подпись, уже
+     * достигшая уровня, возвращается без изменений вместо 400. Его клиенты
+     * вызывают extend идемпотентно и на отказ не рассчитаны.
      */
-    fun extend(request: CadesExtendRequest): CadesResponse {
+    fun extend(request: CadesExtendRequest, keepIfReached: Boolean = false): CadesResponse {
         val cmsBytes = decodeCms(request.cms)
 
         return try {
@@ -269,6 +273,9 @@ class CadesService(
             } ?: decodeData(request.data)
 
             val current = documentLevel(cmsBytes)
+            if (keepIfReached && current != null && current.isAtLeast(request.level)) {
+                return CadesResponse(cms = request.cms, level = current)
+            }
             requireHigher(request.level, current)
 
             val extended = applyLevel(

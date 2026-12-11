@@ -1,5 +1,6 @@
 package kz.ncanode.dto.request
 
+import com.fasterxml.jackson.annotation.JsonAlias
 import jakarta.validation.constraints.NotEmpty
 import kz.ncanode.dto.ades.AdesLevel
 import kz.ncanode.dto.tsp.TsaPolicy
@@ -20,7 +21,11 @@ class CadesExtendRequest {
     /** Подписанные данные — для отсоединённой подписи. */
     var data: String? = null
 
-    /** Требуемый уровень. Должен быть выше текущего. */
+    /**
+     * Требуемый уровень. Должен быть выше текущего. `cadesLevel` — имя поля в
+     * `POST /cms/extend` апстрима (NCANode 3.5), тот же запрос принимает и он.
+     */
+    @field:JsonAlias("cadesLevel")
     var level: AdesLevel = AdesLevel.T
 
     /** Политика TSA; применяется к добавляемым меткам. */

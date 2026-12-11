@@ -1,5 +1,6 @@
 package kz.ncanode.controller
 
+import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.tags.Tag
 import jakarta.validation.Valid
 import kz.ncanode.dto.request.JwsSignRequest
@@ -30,6 +31,15 @@ class JwsController(private val jwsService: JwsService) {
      */
     @PatchMapping("/sign")
     fun addSigners(@Valid @RequestBody request: JwsSignRequest): ResponseEntity<JwsSignResponse> =
+        ResponseEntity.ok(jwsService.addSigners(request))
+
+    /**
+     * Алиас `PATCH /jws/sign` — путь NCANode 3.5 (апстрим), как
+     * `/cms/sign/add` у CMS.
+     */
+    @Operation(summary = "Alias for PATCH /jws/sign (NCANode 3.5 path)")
+    @PostMapping("/sign/add")
+    fun signAdd(@Valid @RequestBody request: JwsSignRequest): ResponseEntity<JwsSignResponse> =
         ResponseEntity.ok(jwsService.addSigners(request))
 
     @PostMapping("/verify")

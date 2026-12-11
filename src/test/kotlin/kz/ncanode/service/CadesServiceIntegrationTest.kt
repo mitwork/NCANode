@@ -780,12 +780,16 @@ class CadesServiceIntegrationTest(
 
     test("a container that is not CMS is a client error on verify, extend and co-sign") {
         // Тот же вход /cms/verify давно отдаёт 400 (аудит P0); CAdES-пути
-        // отдавали 500.
+        // отдавали 500, а через /cms/extend на них теперь приходят клиенты
+        // NCANode 3.5.
         val notCms = Base64.getEncoder().encodeToString("definitely not a CMS".toByteArray())
 
         shouldThrow<ClientException> { cadesService.verify(CadesVerifyRequest().apply { cms = notCms }) }
         shouldThrow<ClientException> {
             cadesService.extend(CadesExtendRequest().apply { cms = notCms; level = AdesLevel.T })
+        }
+        shouldThrow<ClientException> {
+            cadesService.extend(CadesExtendRequest().apply { cms = notCms; level = AdesLevel.T }, keepIfReached = true)
         }
         shouldThrow<ClientException> { cadesService.coSign(request().apply { cms = notCms }) }
     }
