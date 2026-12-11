@@ -340,7 +340,7 @@ class PadesServiceIntegrationTest(
         val signed = padesService.sign(request())
         val withDss = Loader.loadPDF(Base64.getDecoder().decode(signed.pdf!!)).use { document ->
             val stream = COSStream().apply {
-                createOutputStream().use { it.write(TestResources.loadBytes("crl/nca_gost2022_test.crl")) }
+                createOutputStream().use { it.write(TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl")) }
                 isNeedToBeUpdated = true
             }
             val dss = COSDictionary().apply {

@@ -99,7 +99,7 @@ class CrlServiceCacheLimitsTest : FunSpec({
 
     test("stores a CRL that fits within the size limit") {
         val cacheDir = tempCacheDir("fits")
-        val payload = TestResources.loadBytes("crl/nca_gost2022_test.crl")
+        val payload = TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl")
         val url = "http://crl.example.kz/small.crl"
 
         service(cacheDir, client = httpClientReturning(response(ByteArrayInputStream(payload))))
@@ -148,7 +148,7 @@ class CrlServiceCacheLimitsTest : FunSpec({
 
     test("keeps downloading without a limit when maxSizeMb is not positive") {
         val cacheDir = tempCacheDir("no-limit")
-        val payload = TestResources.loadBytes("crl/nca_gost2022_test.crl")
+        val payload = TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl")
         val url = "http://crl.example.kz/unlimited.crl"
 
         service(cacheDir, client = httpClientReturning(response(ByteArrayInputStream(payload))), sizeLimitMb = 0)
@@ -171,7 +171,7 @@ class CrlServiceCacheLimitsTest : FunSpec({
     test("evicts least recently used on-demand CRLs together with their sidecars") {
         val cacheDir = tempCacheDir("evict")
         val now = System.currentTimeMillis()
-        val realCrl = TestResources.loadBytes("crl/nca_gost2022_test.crl")
+        val realCrl = TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl")
 
         // Самый старый — настоящий CRL, у которого есть построенный индекс:
         // проверяем, что вместе с ним уходит и файл-спутник.
@@ -199,7 +199,7 @@ class CrlServiceCacheLimitsTest : FunSpec({
         // он ушёл бы первым. Но он пригодится при проверке — и должен остаться.
         val used = putOnDemand(
             cacheDir, "used.crl",
-            TestResources.loadBytes("crl/nca_gost2022_test.crl"),
+            TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl"),
             now - 10 * 60_000,
         )
         val idleOne = putOnDemand(cacheDir, "idle1.crl", "filler".toByteArray(), now - 2 * 60_000)

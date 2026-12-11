@@ -119,7 +119,7 @@ class CertificateWrapperTest : FunSpec({
     }
 
     test("keyUser EKU includes EMPLOYEE for сотрудник-организации cert") {
-        val cert = certFromP12("legal_employee_valid.p12")
+        val cert = certFromP12("legal_employee_superseded.p12")
         val info = cert.toCertificateInfo(Date(), checkOcsp = false, checkCrl = false)
         info.keyUser.shouldNotBeNull() shouldContain CertificateKeyUser.EMPLOYEE
     }
@@ -325,7 +325,7 @@ class CertificateWrapperTest : FunSpec({
     }
 
     test("keyUser EKU includes TREASURY_CLIENT for Казначейство-Клиент cert") {
-        val cert = certFromP12("legal_treasury_valid.p12")
+        val cert = certFromP12("legal_treasury_superseded.p12")
         val info = cert.toCertificateInfo(Date(), checkOcsp = false, checkCrl = false)
         info.keyUser.shouldNotBeNull() shouldContain CertificateKeyUser.TREASURY_CLIENT
     }
@@ -365,7 +365,7 @@ class CertificateWrapperTest : FunSpec({
         // businessCategory (код клиента) и DC (роль) — обязательные поля.
         // businessCategory в имени от JDK приходит как OID.2.5.4.15: keyword'а
         // у него нет, и без явного разбора значение терялось.
-        val cert = certFromP12("legal_treasury_valid.p12")
+        val cert = certFromP12("legal_treasury_superseded.p12")
         val subject = cert.toCertificateInfo(Date(), checkOcsp = false, checkCrl = false).subject
             .shouldNotBeNull()
 
