@@ -10,6 +10,7 @@ import kz.ncanode.dto.response.VerificationResponse
 import kz.ncanode.dto.response.XmlSignBatchResponse
 import kz.ncanode.dto.response.XmlSignResponse
 import kz.ncanode.dto.response.XmlVerifyBatchResponse
+import kz.ncanode.service.UpstreamCompatService
 import kz.ncanode.service.XmlService
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PostMapping
@@ -20,11 +21,17 @@ import org.springframework.web.bind.annotation.RestController
 @Tag(name = "XML", description = "XMLDSIG: подпись и верификация XML-документов")
 @RestController
 @RequestMapping("/xml")
-class XmlController(private val xmlService: XmlService) {
+class XmlController(
+    private val xmlService: XmlService,
+    private val upstreamCompat: UpstreamCompatService,
+) {
 
+    /** С `xadesLevel` (запрос NCANode 3.5) подпись делает `/xades/sign`. */
     @PostMapping("/sign")
     fun sign(@Valid @RequestBody request: XmlSignRequest): ResponseEntity<XmlSignResponse> =
-        ResponseEntity.ok(xmlService.sign(request))
+        ResponseEntity.ok(
+            if (request.xadesLevel != null) upstreamCompat.xmlSign(request) else xmlService.sign(request),
+        )
 
     @PostMapping("/sign/batch")
     fun signBatch(@Valid @RequestBody request: XmlSignBatchRequest): ResponseEntity<XmlSignBatchResponse> =

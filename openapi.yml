@@ -604,6 +604,25 @@ paths:
             '*/*':
               schema:
                 $ref: "#/components/schemas/PadesSignBatchResponse"
+  /pdf/extend:
+    post:
+      tags:
+      - PDF
+      summary: Raise a PAdES document level (NCANode 3.5 request shape) — see /pades/extend
+      operationId: extendPdf
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PadesExtendRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PadesResponse"
   /pades/extend:
     post:
       tags:
@@ -747,6 +766,25 @@ paths:
             '*/*':
               schema:
                 $ref: "#/components/schemas/JwsSignResponse"
+  /jws/sign/add:
+    post:
+      tags:
+      - JWS
+      summary: Alias for PATCH /jws/sign (NCANode 3.5 path)
+      operationId: signAddJws
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JwsSignRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/JwsSignResponse"
   /cms/verify:
     post:
       tags:
@@ -840,7 +878,7 @@ paths:
     post:
       tags:
       - CMS
-      summary: Deprecated alias for PATCH /cms/sign — see signPatch
+      summary: Alias for PATCH /cms/sign (NCANode 3.x path)
       operationId: signAdd
       requestBody:
         content:
@@ -855,7 +893,25 @@ paths:
             '*/*':
               schema:
                 $ref: "#/components/schemas/CmsResponse"
-      deprecated: true
+  /cms/extend:
+    post:
+      tags:
+      - CMS
+      summary: Raise a CAdES signature level (NCANode 3.5 request shape) — see /cades/extend
+      operationId: extendCms
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CadesExtendRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CadesResponse"
   /cms/extract:
     post:
       tags:
@@ -1323,6 +1379,21 @@ components:
           type: boolean
         clearSignatures:
           type: boolean
+        xadesLevel:
+          description: "Поле NCANode 3.5. Задан — подпись выпускает /xades/sign (enveloped), после clearSignatures/trimXml; вместе с referenceUri — 400. Не задан — прежний XMLDSIG."
+          type: string
+          enum:
+          - B
+          - T
+          - LT
+          - LTA
+        tsaPolicy:
+          description: Политика TSA для XAdES-T и выше; без xadesLevel не используется.
+          type: string
+          enum:
+          - TSA_GOST2015_POLICY
+          - TSA_GOST_POLICY
+          - TSA_GOSTGT_POLICY
       required:
       - signers
       - xml
@@ -2091,6 +2162,14 @@ components:
           - TSA_GOSTGT_POLICY
         withTsp:
           type: boolean
+        padesLevel:
+          description: "Поле NCANode 3.5. Задан — подпись выпускает /pades/sign, withTsp не действует (метку определяет уровень). Не задан — прежняя подпись PDF."
+          type: string
+          enum:
+          - B
+          - T
+          - LT
+          - LTA
       required:
       - pdf
       - signers
@@ -2406,6 +2485,7 @@ components:
           type: string
           minLength: 1
         level:
+          description: "Требуемый уровень: LT или LTA. Принимается и под именем padesLevel (запрос POST /pdf/extend в NCANode 3.5). /pades/extend отвечает 400, если документ уже на этом уровне; /pdf/extend возвращает его без изменений."
           type: string
           enum:
           - B
@@ -2812,6 +2892,14 @@ components:
           type: boolean
         withTsp:
           type: boolean
+        cadesLevel:
+          description: "Поле NCANode 3.5. Задан — подпись выпускает /cades/sign (на PATCH /cms/sign и /cms/sign/add — доподписание PATCH /cades/sign), withTsp не действует. Не задан — прежний CMS."
+          type: string
+          enum:
+          - B
+          - T
+          - LT
+          - LTA
       required:
       - signers
     CmsResponse:
@@ -3127,6 +3215,7 @@ components:
         data:
           type: string
         level:
+          description: "Требуемый уровень. Принимается и под именем cadesLevel (запрос POST /cms/extend в NCANode 3.5). /cades/extend отвечает 400, если подпись уже на этом уровне; /cms/extend возвращает её без изменений."
           type: string
           enum:
           - B

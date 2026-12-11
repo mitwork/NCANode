@@ -31,6 +31,7 @@ import kz.gov.pki.kalkan.jce.provider.cms.CMSSignedData
 import kz.gov.pki.kalkan.jce.provider.cms.CMSSignedDataGenerator
 import kz.gov.pki.kalkan.jce.provider.cms.SignerInformation
 import kz.ncanode.TestResources
+import kz.ncanode.dto.request.CadesExtendRequest
 import kz.ncanode.ades.CmsValidationData
 import kz.ncanode.ades.CadesAttributes
 import kz.ncanode.ades.CadesInspector
@@ -775,5 +776,21 @@ class CadesServiceIntegrationTest(
         result.valid shouldBe false
         result.validationStatus shouldBe AdesValidationStatus.INVALID
         result.subIndication shouldBe AdesSubIndication.SIG_CRYPTO_FAILURE
+    }
+
+    test("a container that is not CMS is a client error on verify, extend and co-sign") {
+        // Тот же вход /cms/verify давно отдаёт 400 (аудит P0); CAdES-пути
+        // отдавали 500, а через /cms/extend на них теперь приходят клиенты
+        // NCANode 3.5.
+        val notCms = Base64.getEncoder().encodeToString("definitely not a CMS".toByteArray())
+
+        shouldThrow<ClientException> { cadesService.verify(CadesVerifyRequest().apply { cms = notCms }) }
+        shouldThrow<ClientException> {
+            cadesService.extend(CadesExtendRequest().apply { cms = notCms; level = AdesLevel.T })
+        }
+        shouldThrow<ClientException> {
+            cadesService.extend(CadesExtendRequest().apply { cms = notCms; level = AdesLevel.T }, keepIfReached = true)
+        }
+        shouldThrow<ClientException> { cadesService.coSign(request().apply { cms = notCms }) }
     }
 })

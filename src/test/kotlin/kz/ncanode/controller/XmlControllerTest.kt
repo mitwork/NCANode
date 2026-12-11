@@ -15,6 +15,8 @@ import kz.ncanode.dto.response.VerificationResponse
 import kz.ncanode.dto.response.XmlSignBatchResponse
 import kz.ncanode.dto.response.XmlSignResponse
 import kz.ncanode.dto.response.XmlVerifyBatchResponse
+import kz.ncanode.dto.ades.AdesLevel
+import kz.ncanode.service.UpstreamCompatService
 import kz.ncanode.service.XmlService
 
 class XmlControllerTest : FunSpec({
@@ -24,11 +26,22 @@ class XmlControllerTest : FunSpec({
         every { service.sign(any()) } returns XmlSignResponse(xml = "<signed/>")
 
         val request = XmlSignRequest().apply { xml = "<orig/>" }
-        val response = XmlController(service).sign(request)
+        val response = XmlController(service, mockk()).sign(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.xml shouldBe "<signed/>"
         verify(exactly = 1) { service.sign(request) }
+    }
+
+    test("POST /xml/sign with xadesLevel (NCANode 3.5) goes to the XAdES path, not XmlService") {
+        val service = mockk<XmlService>()
+        val compat = mockk<UpstreamCompatService>()
+        every { compat.xmlSign(any()) } returns XmlSignResponse(xml = "<xades/>")
+
+        val request = XmlSignRequest().apply { xml = "<orig/>"; xadesLevel = AdesLevel.B }
+        XmlController(service, compat).sign(request).body!!.xml shouldBe "<xades/>"
+        verify(exactly = 1) { compat.xmlSign(request) }
+        verify(exactly = 0) { service.sign(any()) }
     }
 
     test("POST /xml/verify forwards OCSP and CRL flags") {
@@ -39,7 +52,7 @@ class XmlControllerTest : FunSpec({
             xml = "<signed/>"
             revocationCheck = setOf(CertificateRevocation.OCSP, CertificateRevocation.CRL)
         }
-        XmlController(service).verify(request)
+        XmlController(service, mockk()).verify(request)
 
         verify(exactly = 1) { service.verify("<signed/>", true, true) }
     }
@@ -58,7 +71,7 @@ class XmlControllerTest : FunSpec({
             xmls = listOf("<a/>", "<b/>")
             signers = listOf(SignerRequest().apply { key = "K"; password = "P" })
         }
-        val response = XmlController(service).signBatch(request)
+        val response = XmlController(service, mockk()).signBatch(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.results.size shouldBe 2
@@ -79,7 +92,7 @@ class XmlControllerTest : FunSpec({
             xmls = listOf("<signed-1/>", "<signed-2/>")
             revocationCheck = setOf(CertificateRevocation.OCSP)
         }
-        val response = XmlController(service).verifyBatch(request)
+        val response = XmlController(service, mockk()).verifyBatch(request)
 
         response.statusCode.value() shouldBe 200
         response.body!!.results.size shouldBe 2

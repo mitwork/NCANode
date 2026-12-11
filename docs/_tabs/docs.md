@@ -87,8 +87,9 @@ docker run -p 14579:14579 -v ncanode_cache:/app/cache -d malikzh/ncanode
 
 ## JWS
 
-`/jws/sign`, `PATCH /jws/sign` (добавить подпись), `/jws/verify` — подпись в
-формате **JSON Serialization** (RFC 7515 §7.2).
+`/jws/sign`, `PATCH /jws/sign` (добавить подпись; то же самое —
+`POST /jws/sign/add`, путь NCANode 3.5), `/jws/verify` — подпись в формате
+**JSON Serialization** (RFC 7515 §7.2).
 
 Компактной формы (`header.payload.signature`) здесь нет намеренно: она вмещает
 ровно одну подпись, а несколько подписантов на один документ — основной
@@ -381,6 +382,43 @@ XPath отвергается: оно может сузить покрытие.
 отвечает ошибкой построения цепочки — ограничение на его стороне. На боевых
 ключах все четыре уровня работают.
 
+### Запросы в форме NCANode 3.5
+
+Оригинальный NCANode (`ncanode-kz/NCANode`) с версии 3.5 тоже выпускает
+AdES-уровни, но иначе: полем в старых эндпойнтах, а не отдельными. Такие
+запросы здесь понимаются и дают ту же подпись, что `/cades`, `/xades` и
+`/pades`:
+
+| Запрос NCANode 3.5 | Что выполняется |
+|---|---|
+| `POST /cms/sign` с `cadesLevel` | `/cades/sign`; `withTsp` не действует — метку определяет уровень |
+| `PATCH /cms/sign`, `POST /cms/sign/add` с `cadesLevel` | `PATCH /cades/sign` (доподписание на уровне) |
+| `POST /cms/extend` (`cms`, `data`, `cadesLevel`, `tsaPolicy`) | `/cades/extend` |
+| `POST /xml/sign` с `xadesLevel` и `tsaPolicy` | `/xades/sign` (enveloped) после `clearSignatures` / `trimXml` |
+| `POST /pdf/sign` с `padesLevel` | `/pades/sign`; `withTsp` не действует |
+| `POST /pdf/extend` (`pdf`, `padesLevel`, `tsaPolicy`) | `/pades/extend` |
+| `POST /jws/sign/add` | `PATCH /jws/sign` |
+
+Ответ — в форме старого эндпойнта (`cms`, `xml` или `pdf`); у `/cms/extend` и
+`/pdf/extend` к нему добавляется `level`. Без поля уровня старые эндпойнты
+работают как раньше.
+
+Где поведение отличается от оригинала:
+
+* `/cms/extend` и `/pdf/extend`, как и в оригинале, возвращают подпись без
+  изменений, если она уже на запрошенном уровне или выше. `/cades/extend` и
+  `/pades/extend` в этом случае отвечают `400`.
+* Доподписание с `cadesLevel` оригинал отвергает (`400`), здесь оно
+  выполняется — так же, как `PATCH /cades/sign`.
+* `xadesLevel` вместе с `referenceUri` — `400`: XAdES здесь подписывает
+  документ целиком.
+* AdES-полей в ответах `/cms/verify`, `/xml/verify` и `/pdf/verify` нет:
+  уровень и статус проверки по ETSI отдают `/cades/verify`, `/xades/verify`
+  и `/pades/verify`.
+
+До этих изменений поля уровня здесь молча игнорировались: клиент, попросивший
+`LT`, получал простую подпись с ответом `200`.
+
 ## Запуск с переменными окружения
 
 Например, мы хотим изменить порт и включить отладку. То мы запускаем NCANode так:
@@ -413,7 +451,7 @@ docker run -p 8080:8080 -v ncanode_cache:/app/cache -e NCANODE_PORT=8080 -e NCAN
 
 И в каждом запросе не забывайте передавать заголовок `Content-Type: application/json`.
 
-Документ, который не удаётся разобрать (битый XML, не SOAP-конверт в `/wsse/*`, не PDF или не base64 в `/pdf/*` и `/pades/*`), — ошибка во входных данных: ответ `400`, а не `500`.
+Документ, который не удаётся разобрать (битый XML, не SOAP-конверт в `/wsse/*`, не PDF или не base64 в `/pdf/*` и `/pades/*`, не CMS в `/cms/*` и `/cades/*`), — ошибка во входных данных: ответ `400`, а не `500`.
 
 ### `referenceUri` в `/xml/sign`
 

@@ -116,8 +116,11 @@ class PadesService(
      * T так добрать нельзя — метка подписи лежит внутри самой подписи, в
      * области фиксированного размера, и её изменение означало бы переподписать
      * документ.
+     *
+     * [keepIfReached] — поведение `POST /pdf/extend` апстрима: документ, все
+     * подписи которого уже достигли уровня, возвращается без изменений.
      */
-    fun extend(request: PadesExtendRequest): PadesResponse {
+    fun extend(request: PadesExtendRequest, keepIfReached: Boolean = false): PadesResponse {
         if (!request.level.isAtLeast(AdesLevel.LT)) {
             throw ClientException("Only levels LT and LTA can be added to a signed PDF")
         }
@@ -131,6 +134,10 @@ class PadesService(
             }
 
             val current = signatures.minByOrNull { it.level.ordinal }?.level
+            if (keepIfReached && current != null && current.isAtLeast(request.level)) {
+                // Поведение `POST /pdf/extend` апстрима: повтор — не ошибка.
+                return PadesResponse(pdf = request.pdf, level = current)
+            }
             if (current != null && current.isAtLeast(request.level)) {
                 throw ClientException(
                     "Signature is already at level $current, nothing to extend to ${request.level}",
