@@ -135,7 +135,7 @@ class CadesService(
         val cmsBytes = decodeCms(request.cms ?: throw ClientException("CMS argument not specified"))
 
         return try {
-            val existing = CMSSignedData(cmsBytes)
+            val existing = parseCms(cmsBytes)
             val content = existing.signedContent?.let { signedContent ->
                 ByteArrayOutputStream().use { out ->
                     signedContent.write(out)
@@ -260,7 +260,7 @@ class CadesService(
         val cmsBytes = decodeCms(request.cms)
 
         return try {
-            val cms = CMSSignedData(cmsBytes)
+            val cms = parseCms(cmsBytes)
             val content = cms.signedContent?.let { signedContent ->
                 ByteArrayOutputStream().use { out ->
                     signedContent.write(out)
@@ -330,7 +330,7 @@ class CadesService(
             null
         }
 
-        val cms = CMSSignedData(cmsBytes)
+        val cms = parseCms(cmsBytes)
         val signers = cms.signerInfos.signers.map { it as SignerInformation }
         val proofTimes = signers.associate { it.sid to proofOfExistence(it) }
         val verifiedBySerial = mutableMapOf<java.math.BigInteger, Boolean>()
@@ -549,6 +549,13 @@ class CadesService(
         Base64.getDecoder().decode(cms)
     } catch (e: IllegalArgumentException) {
         throw ClientException("CMS is not valid base64")
+    }
+
+    /** Не CMS на входе — ошибка клиента, как и в `/cms/verify`. */
+    private fun parseCms(cmsBytes: ByteArray): CMSSignedData = try {
+        CMSSignedData(cmsBytes)
+    } catch (e: Exception) {
+        throw ClientException("Cannot parse CMS: ${e.message}", e)
     }
 
     /**
