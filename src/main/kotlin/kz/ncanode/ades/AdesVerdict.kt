@@ -77,6 +77,13 @@ object AdesVerdict {
             if (expiredAt(signer, at)) {
                 return Verdict(AdesValidationStatus.INDETERMINATE, AdesSubIndication.OUT_OF_BOUNDS_NO_POE)
             }
+            // Сертификат не подтверждён, а причину из имеющихся данных не
+            // вывести: чаще всего цепочка не строится до доверенного корня,
+            // бывает и UNKNOWN от OCSP. Сама подпись при этом может быть цела.
+            // Падать дальше нельзя: вызывающие передают в signatureValid
+            // общий вердикт по подписанту, куда входит и сертификат, — и
+            // любая такая подпись выглядела бы как SIG_CRYPTO_FAILURE.
+            return Verdict(AdesValidationStatus.INDETERMINATE)
         }
 
         if (!signatureValid) {

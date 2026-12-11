@@ -18,6 +18,9 @@ ades/
     scripts/ncalayer-ades.html:
   cades/   web-t.cms
   xades/   web-t-multi.xml                      ← multiSignable: true
+           web-cosign-over-ncanode.xml          ← обратное направление: первая
+                                                  подпись наша (тестовый ключ,
+                                                  multiSignable), вторая — NCALayer
   pades/   web-t-stamp.pdf                      ← штамп NCALayer (placement: newPage)
 ```
 

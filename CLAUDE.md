@@ -18,7 +18,7 @@
   improvements'ами (CRL cache, OCSP parallel, CAdES-T fixes, request log,
   health indicator). Сохранена для возможности PR'а в upstream
   malikzh/NCANode. v4 в upstream не пойдёт (другой язык).
-- **Состояние v4:** functional + 514 тестов (+20 эталонов NCALayer, когда
+- **Состояние v4:** functional + 515 тестов (+21 эталон NCALayer, когда
   боевая PKI отвечает) / **90% coverage**.
   CI/CD обновлён под Java 25 + actions из demo-pki-center.
   Batch endpoints (issue #212) реализованы для всех сервисов.
@@ -209,7 +209,7 @@ JWT/PDF/X509/PKCS12) начнёт возвращать `valid=false` из-за `
 NCA SDK 2.0 test pack, заменить p12 в `p12/`, сверить новый период валидности,
 обновить эту дату.
 
-514 тестов (+20 эталонов NCALayer, когда боевая PKI отвечает) /
+515 тестов (+21 эталон NCALayer, когда боевая PKI отвечает) /
 **90% line coverage**.
 
 ## test.pki.gov.kz — официальная тестовая PKI
@@ -237,7 +237,7 @@ REVOKED-ветка покрывается через mock'нутый `CrlIndex`,
 
 ```bash
 ./gradlew bootJar                # сборка
-./gradlew test                   # 514 тестов + JaCoCo report
+./gradlew test                   # 515 тестов + JaCoCo report
 ./gradlew test jacocoTestReport  # явно
 
 java -jar build/libs/NCANode-4.0.0-SNAPSHOT.jar  # запуск приложения
@@ -1023,7 +1023,7 @@ AdES-часть берёт только из боевого набора, а B �
 гоняются `AdesReferenceCompatibilityTest` под профилем `reference`
 (боевые адреса).
 Спека включается целиком только при наличии файлов — иначе `CaService`
-тянул бы боевой бандл на каждом прогоне CI. Прогон: **20/20 проходят** (с веб-API, quirk #47).
+тянул бы боевой бандл на каждом прогоне CI. Прогон: **21/21 проходят** (с веб-API, quirk #47).
 
 Мелочь, но повторяемая: Kalkan — форк старого BC, геттеры `getDERObject()` /
 `getDEREncoded()` из Kotlin через property-access (`.dERObject`) НЕ
@@ -1279,12 +1279,21 @@ NCALayer с декабря 2026». Тестовая страница — `script
   а покрытие — свойство документа.
 - **Сверено на живых подписях** веб-API (CAdES-T, XAdES-T `multiSignable`,
   PAdES-T со штампом на отдельной странице; боевой ключ, поэтому файлы
-  локальные): +5 кейсов в `AdesReferenceCompatibilityTest`, включая наше
-  доподписание поверх их XAdES и PDF. Контроль: на `v4` до правки та же
+  локальные): +6 кейсов в `AdesReferenceCompatibilityTest`, включая наше
+  доподписание поверх их XAdES и PDF и их доподписание поверх нашего XAdES. Контроль: на `v4` до правки та же
   XAdES-подпись давала `valid: false`. Структура трансформа совпала с
   реконструкцией по байткоду один в один; `xmlns:ds` на элементе фильтра
   сериализатор опускает (объявлен выше, на `ds:Signature`) — поэтому
   проверка привязки идёт через `lookupNamespaceURI`, а не по атрибуту.
+- **Обратное направление тоже проверено**: NCALayer доподписал наш XAdES-T
+  `multiSignable` (тестовым ключом) без отказа — значит, нашу подпись он
+  распознаёт как `multiSignable`; наша подпись в его документе осталась
+  байт-в-байт. Попутно нашёлся баг вердикта: `AdesVerdict` получает в
+  `signatureValid` общий вердикт по подписанту (с сертификатом), и
+  непризнанный сертификат без доказуемой причины (чужой корень, UNKNOWN от
+  OCSP) выдавался как `SIG_CRYPTO_FAILURE`. Теперь это `INDETERMINATE` без
+  подындикации; испорченная подпись при здоровом сертификате — по-прежнему
+  `SIG_CRYPTO_FAILURE`.
 - ⚠️ Веб-сокет NCALayer сразу после подключения шлёт приветствие
   `{"result":{"version":"1.4"}}` без `status`: ответом на запрос считать
   только сообщение с `status`.
@@ -1320,7 +1329,7 @@ OCSP/CRL/TSP HTTP-bootstrap fixtures (заранее сохранённые `.bi
 
 ### 0. Довести `feature/ades-levels` (текущая задача)
 
-Совместимость проверена в обе стороны: эталоны NCALayer мы принимаем (20/20,
+Совместимость проверена в обе стороны: эталоны NCALayer мы принимаем (21/21,
 `AdesReferenceCompatibilityTest`), наши подписи его валидатор принимает
 (14/14 вручную, «Подтверждённый уровень» совпал с нашим `verifiedLevel` на
 каждом файле). Документация и `openapi.yml` обновлены. PR — mitwork/NCANode#12.

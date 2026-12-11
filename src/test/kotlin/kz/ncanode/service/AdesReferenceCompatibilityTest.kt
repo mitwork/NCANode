@@ -6,8 +6,11 @@ import io.kotest.core.spec.Spec
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import kz.ncanode.TestResources
 import kz.ncanode.dto.ades.AdesLevel
+import kz.ncanode.dto.ades.AdesSubIndication
+import kz.ncanode.dto.ades.AdesValidationStatus
 import kz.ncanode.dto.certificate.CertificateRevocation
 import kz.ncanode.dto.request.CadesVerifyRequest
 import kz.ncanode.dto.request.PadesSignRequest
@@ -265,6 +268,42 @@ class AdesReferenceCompatibilityTest(
             signature.excludesAllSignatures() shouldBe true
         }
     }
+
+    // Обратное направление: первую подпись поставил NCANode (тестовым ключом,
+    // multiSignable), вторую — NCALayer через веб-API. То, что файл вообще
+    // существует, уже результат: NCALayer отказывается доподписывать документ,
+    // если хотя бы одна подпись в нём не multiSignable.
+    val ncanodeFirst = reference("xades/web-cosign-over-ncanode.xml")?.let { String(Base64.getDecoder().decode(it)) }
+    test("NCALayer co-signs our multiSignable XAdES and both signatures hold")
+        .config(enabled = ncanodeFirst != null) {
+            val signatures = xmlSignatures(ncanodeFirst!!).map { XMLSignatureWrapper(it) }
+            signatures.size shouldBe 2
+            // Каждая подпись проверяется «в лоб», без снятия более поздней, —
+            // так же, как это делает валидатор НУЦ.
+            signatures.forEach { signature ->
+                signature.check() shouldBe true
+                signature.coversWholeDocument() shouldBe true
+                signature.excludesAllSignatures() shouldBe true
+            }
+
+            val result = xadesService.verify(
+                XadesVerifyRequest().apply {
+                    xml = ncanodeFirst
+                    revocationCheck = fullCheck
+                },
+            )
+            result.signatures.size shouldBe 2
+            // Подпись NCALayer (боевой ключ) проверена полностью.
+            val ncalayer = result.signatures[1]
+            ncalayer.validationStatus shouldBe AdesValidationStatus.VALID
+            ncalayer.verifiedLevel shouldBe AdesLevel.T
+            // Наша сделана тестовым ключом: под профилем reference его корень
+            // не доверен. Это «не удалось проверить», а не «подпись плохая» —
+            // раньше здесь выдавался SIG_CRYPTO_FAILURE.
+            val ours = result.signatures[0]
+            ours.validationStatus shouldBe AdesValidationStatus.INDETERMINATE
+            ours.subIndication shouldNotBe AdesSubIndication.SIG_CRYPTO_FAILURE
+        }
 
     val webPades = reference("pades/web-t-stamp.pdf")
     test("PAdES T with the stamp NCALayer draws itself verifies").config(enabled = webPades != null) {
