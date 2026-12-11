@@ -5,7 +5,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
-import kz.ncanode.exception.ServerException
+import kz.ncanode.exception.ClientException
 
 class DocumentWrapperTest : FunSpec({
 
@@ -14,15 +14,15 @@ class DocumentWrapperTest : FunSpec({
         doc.documentElement.tagName shouldBe "root"
     }
 
-    test("invalid XML throws ServerException") {
+    test("invalid XML is a client error (400), not a server failure") {
         val ex = try {
             DocumentWrapper("not <valid xml<")
             null
-        } catch (e: ServerException) {
+        } catch (e: ClientException) {
             e
         }
         ex.shouldNotBeNull()
-        ex.message shouldContain "Cannot read XML"
+        ex.message shouldContain "Cannot parse XML"
     }
 
     test("XXE: external entity is NOT resolved during parsing") {

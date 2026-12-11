@@ -1,16 +1,19 @@
 package kz.ncanode.service
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import kz.ncanode.TestResources
 import kz.ncanode.dto.certificate.CertificateRevocation
 import kz.ncanode.dto.request.SignerRequest
 import kz.ncanode.dto.request.XmlSignBatchRequest
 import kz.ncanode.dto.request.XmlSignRequest
 import kz.ncanode.dto.request.XmlVerifyBatchRequest
+import kz.ncanode.exception.ClientException
 import kz.ncanode.wrapper.DocumentWrapper
 import kz.ncanode.wrapper.XMLSignatureWrapper
 import org.springframework.beans.factory.annotation.Autowired
@@ -68,6 +71,56 @@ class XmlServiceIntegrationTest(
 
     test("coversWholeDocument: sub-element reference (#x) is NOT whole-document") {
         XMLSignatureWrapper(signatureElement("#x")).coversWholeDocument() shouldBe false
+    }
+
+    // ---- referenceUri ----
+
+    fun signWithReference(xml: String, referenceUri: String) = xmlService.sign(
+        XmlSignRequest().apply {
+            this.xml = xml
+            signers = listOf(signerOf("individual_valid.p12").apply { this.referenceUri = referenceUri })
+        },
+    )
+
+    test("referenceUri pointing at the document element signs and verifies like the whole document") {
+        // Раньше любая `#id` давала 500: без схемы `Id` не считается ID-атрибутом.
+        val signed = signWithReference("""<root Id="doc"><data>hello</data></root>""", "#doc")
+            .xml.shouldNotBeNull()
+
+        signed shouldContain """URI="#doc""""
+        xmlService.verify(signed, checkOcsp = false, checkCrl = false).valid shouldBe true
+    }
+
+    test("referenceUri pointing at a nested element signs, but verify rejects the partial coverage") {
+        // Подпись создаётся — получатель может проверять её сам, — но наша
+        // проверка требует покрытия всего документа (защита от XSW).
+        val signed = signWithReference("""<root><a id="part">1</a><b>2</b></root>""", "#part")
+            .xml.shouldNotBeNull()
+
+        signed shouldContain """URI="#part""""
+        xmlService.verify(signed, checkOcsp = false, checkCrl = false).valid shouldBe false
+    }
+
+    test("a referenceUri that matches no element, or several, is a client error") {
+        shouldThrow<ClientException> { signWithReference("""<root><a Id="x">1</a></root>""", "#missing") }
+        shouldThrow<ClientException> {
+            signWithReference("""<root><a Id="x">1</a><b id="x">2</b></root>""", "#x")
+        }
+    }
+
+    test("a referenceUri outside the document is refused before xmlsec could fetch it") {
+        // xmlsec разрешает такие ссылки сам: ходил по http (в том числе на
+        // внутренние адреса) и читал файлы сервера.
+        listOf("http://127.0.0.1:9/", "file:///etc/hosts", "#xpointer(/)", "#").forEach { uri ->
+            shouldThrow<ClientException> { signWithReference("""<root><a Id="x">1</a></root>""", uri) }
+        }
+    }
+
+    test("malformed XML is a client error on both sign and verify") {
+        shouldThrow<ClientException> {
+            xmlService.sign(XmlSignRequest().apply { xml = "<unclosed"; signers = listOf(signerOf("individual_valid.p12")) })
+        }
+        shouldThrow<ClientException> { xmlService.verify("<unclosed", checkOcsp = false, checkCrl = false) }
     }
 
     // --- Трансформы, исключающие из покрытия все подписи (multiSignable) ---
@@ -284,7 +337,7 @@ class XmlServiceIntegrationTest(
         verified.results.forEach { it.valid shouldBe true }
     }
 
-    test("verifyBatch: partial response — malformed XML returns 500 item, others verified") {
+    test("verifyBatch: partial response — malformed XML returns 400 item, others verified") {
         val signedOne = xmlService.sign(XmlSignRequest().apply {
             xml = """<?xml version="1.0"?><doc><x>ok</x></doc>"""
             signers = listOf(signerOf("individual_valid.p12"))
@@ -301,7 +354,8 @@ class XmlServiceIntegrationTest(
         response.results shouldHaveSize 2
         response.results[0].valid shouldBe true
         response.results[1].valid shouldBe false
-        response.results[1].status shouldBe 500
+        // Неразборчивый XML — ошибка во входных данных; раньше здесь был 500.
+        response.results[1].status shouldBe 400
     }
 
     test("verifyBatch: OCSP/CRL flags forwarded to each per-item verify") {
@@ -341,8 +395,8 @@ class XmlServiceIntegrationTest(
         response.results shouldHaveSize 3
         response.results[0].status shouldBe 200
         response.results[0].xml.shouldNotBeNull()
-        // Невалидный XML — ServerException(500) от парсера в DocumentWrapper'е.
-        response.results[1].status shouldBe 500
+        // Невалидный XML — ClientException(400) от парсера в DocumentWrapper'е.
+        response.results[1].status shouldBe 400
         response.results[1].xml shouldBe null
         response.results[2].status shouldBe 200
         response.results[2].xml.shouldNotBeNull()

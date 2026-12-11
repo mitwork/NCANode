@@ -28,6 +28,27 @@ class XMLSignatureWrapper {
             throw ServerException("XML Signature creation error", e)
         }
         registerXadesIds(signature)
+        registerDocumentElementId(signature)
+    }
+
+    /**
+     * Помечает `Id`/`id`/`ID` корневого элемента документа как ID-атрибут.
+     *
+     * Подпись с `referenceUri = "#<Id корня>"` покрывает документ целиком, как
+     * и `URI=""`, но без этой пометки ссылка не резолвится и проверка такой
+     * подписи падала. Помечается только корень: ссылка на вложенный элемент
+     * — частичное покрытие, и её [coversWholeDocument] всё равно отвергает.
+     */
+    private fun registerDocumentElementId(signature: Element) {
+        val root = signature.ownerDocument?.documentElement ?: return
+        for (attribute in DocumentWrapper.ID_ATTRIBUTES) {
+            if (root.getAttribute(attribute).isEmpty()) continue
+            try {
+                root.setIdAttribute(attribute, true)
+            } catch (e: DOMException) {
+                log.debug("Cannot mark the document element {} as an ID attribute: {}", attribute, e.message)
+            }
+        }
     }
 
     /**
@@ -134,7 +155,8 @@ class XMLSignatureWrapper {
         val signedInfo = xmlSignature.signedInfo
         (0 until signedInfo.length).any { i ->
             val ref = signedInfo.item(i)
-            (ref.uri.isNullOrEmpty() && transformsWholeDocumentSafe(ref)) || coversEnvelopedContent(ref)
+            ((ref.uri.isNullOrEmpty() || referencesDocumentElement(ref)) && transformsWholeDocumentSafe(ref)) ||
+                coversEnvelopedContent(ref)
         }
     } catch (e: XMLSecurityException) {
         log.warn("Failed to inspect XML signature references for whole-document coverage", e)
@@ -162,6 +184,19 @@ class XMLSignatureWrapper {
         return (0 until objects.length).any { index ->
             (objects.item(index) as? Element)?.getAttribute("Id") == uri.substring(1)
         }
+    }
+
+    /**
+     * Ссылка `#id` на корневой элемент документа: с enveloped-трансформом она
+     * покрывает то же, что `URI=""`. Так подписывает `/xml/sign` с
+     * `referenceUri`, указывающим на корень.
+     */
+    private fun referencesDocumentElement(reference: Reference): Boolean {
+        val uri = reference.uri ?: return false
+        if (!uri.startsWith("#") || uri.length == 1) return false
+        val id = uri.substring(1)
+        val root = xmlSignature.element.ownerDocument?.documentElement ?: return false
+        return DocumentWrapper.ID_ATTRIBUTES.any { root.getAttribute(it) == id }
     }
 
     private fun transformsWholeDocumentSafe(reference: Reference): Boolean = try {
