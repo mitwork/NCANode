@@ -70,6 +70,111 @@ class XmlServiceIntegrationTest(
         XMLSignatureWrapper(signatureElement("#x")).coversWholeDocument() shouldBe false
     }
 
+    // --- Трансформы, исключающие из покрытия все подписи (multiSignable) ---
+
+    // Та же заготовка, но с произвольным набором трансформов у ссылки на весь
+    // документ. Крипта не нужна: решение принимается по SignedInfo.
+    fun signatureWithTransforms(transforms: String): XMLSignatureWrapper {
+        val xml = """
+            <root xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+              <data>payload</data>
+              <ds:Signature>
+                <ds:SignedInfo>
+                  <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+                  <ds:SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"/>
+                  <ds:Reference URI="">
+                    <ds:Transforms>
+                      $transforms
+                      <ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+                    </ds:Transforms>
+                    <ds:DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/>
+                    <ds:DigestValue>AAAA</ds:DigestValue>
+                  </ds:Reference>
+                </ds:SignedInfo>
+                <ds:SignatureValue>AAAA</ds:SignatureValue>
+              </ds:Signature>
+            </root>
+        """.trimIndent()
+        val element = DocumentWrapper(xml).document
+            .getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#", "Signature")
+            .item(0) as Element
+        return XMLSignatureWrapper(element)
+    }
+
+    fun filter2(filter: String, expression: String, extraNamespace: String = "") = """
+        <ds:Transform Algorithm="http://www.w3.org/2002/06/xmldsig-filter2">
+          <dsig-xpath:XPath xmlns:dsig-xpath="http://www.w3.org/2002/06/xmldsig-filter2"
+                            $extraNamespace Filter="$filter">$expression</dsig-xpath:XPath>
+        </ds:Transform>
+    """.trimIndent()
+
+    test("coversWholeDocument: NCALayer multiSignable filter (subtract every ds:Signature) is accepted") {
+        // Ровно то, что выпускает NCALayer с multiSignable: true.
+        val wrapper = signatureWithTransforms(
+            filter2("subtract", "/descendant::ds:Signature", """xmlns:ds="http://www.w3.org/2000/09/xmldsig#""""),
+        )
+        wrapper.coversWholeDocument() shouldBe true
+        wrapper.excludesAllSignatures() shouldBe true
+    }
+
+    test("coversWholeDocument: our earlier XPath 1.0 form is still accepted") {
+        val wrapper = signatureWithTransforms(
+            """
+            <ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116">
+              <ds:XPath>not(ancestor-or-self::ds:Signature)</ds:XPath>
+            </ds:Transform>
+            """.trimIndent(),
+        )
+        wrapper.coversWholeDocument() shouldBe true
+        wrapper.excludesAllSignatures() shouldBe true
+    }
+
+    test("coversWholeDocument: plain enveloped signature does not exclude other signatures") {
+        val wrapper = signatureWithTransforms(
+            """<ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>""",
+        )
+        wrapper.coversWholeDocument() shouldBe true
+        wrapper.excludesAllSignatures() shouldBe false
+    }
+
+    test("coversWholeDocument: ds rebound to a foreign namespace is rejected") {
+        // Выражение то же, но `ds` означает другое пространство имён: фильтр
+        // вырезал бы из покрытия чужие элементы с именем Signature, то есть
+        // произвольное содержимое документа.
+        signatureWithTransforms(
+            filter2("subtract", "/descendant::ds:Signature", """xmlns:ds="urn:not-xmldsig""""),
+        ).coversWholeDocument() shouldBe false
+
+        signatureWithTransforms(
+            """
+            <ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116">
+              <xd:XPath xmlns:xd="http://www.w3.org/2000/09/xmldsig#"
+                        xmlns:ds="urn:not-xmldsig">not(ancestor-or-self::ds:Signature)</xd:XPath>
+            </ds:Transform>
+            """.trimIndent(),
+        ).coversWholeDocument() shouldBe false
+    }
+
+    test("coversWholeDocument: any other XPath filter narrows the coverage and is rejected") {
+        // intersect оставляет только выбранное — сужение покрытия.
+        signatureWithTransforms(filter2("intersect", "/descendant::ds:Signature"))
+            .coversWholeDocument() shouldBe false
+        // subtract, но не подписей, а содержимого.
+        signatureWithTransforms(filter2("subtract", "/descendant::data"))
+            .coversWholeDocument() shouldBe false
+        // Второй фильтр после законного меняет итоговый node-set.
+        signatureWithTransforms(
+            """
+            <ds:Transform Algorithm="http://www.w3.org/2002/06/xmldsig-filter2">
+              <dsig-xpath:XPath xmlns:dsig-xpath="http://www.w3.org/2002/06/xmldsig-filter2"
+                                Filter="subtract">/descendant::ds:Signature</dsig-xpath:XPath>
+              <dsig-xpath:XPath xmlns:dsig-xpath="http://www.w3.org/2002/06/xmldsig-filter2"
+                                Filter="subtract">/descendant::data</dsig-xpath:XPath>
+            </ds:Transform>
+            """.trimIndent(),
+        ).coversWholeDocument() shouldBe false
+    }
+
     test("sign + verify XML roundtrip (no TSP / no revocation)") {
         val request = XmlSignRequest().apply {
             xml = """<?xml version="1.0" encoding="UTF-8"?><root><data>hello</data></root>"""

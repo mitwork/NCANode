@@ -7,6 +7,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import kz.gov.pki.kalkan.asn1.DERObjectIdentifier
 import kz.gov.pki.kalkan.asn1.cms.CMSAttributes
@@ -19,6 +20,8 @@ import kz.gov.pki.kalkan.tsp.TimeStampToken
 import kz.ncanode.TestResources
 import kz.ncanode.ades.CadesAttributes
 import kz.ncanode.dto.ades.AdesLevel
+import kz.ncanode.dto.ades.AdesSubIndication
+import kz.ncanode.dto.ades.AdesValidationStatus
 import kz.ncanode.dto.certificate.CertificateRevocation
 import kz.ncanode.ades.PadesInspector
 import kz.ncanode.dto.request.PadesSignBatchRequest
@@ -434,6 +437,10 @@ class PadesServiceIntegrationTest(
         // проверяется. Без этой проверки тест мог бы «проходить» из-за того,
         // что подпись сломалась при дописывании ревизии.
         result.signatures.single().signer.shouldNotBeNull().isValid shouldBe true
+        // Подписи целы, но документ изменён — и ответ говорит именно это,
+        // а не VALID при valid=false.
+        result.validationStatus shouldBe AdesValidationStatus.INVALID
+        result.subIndication shouldBe AdesSubIndication.DOCUMENT_MODIFIED
     }
 
     test("a tail that adds a visible annotation is rejected") {
@@ -461,6 +468,10 @@ class PadesServiceIntegrationTest(
         val result = padesService.verify(PadesVerifyRequest().apply { pdf = tampered })
         result.valid shouldBe false
         result.signatures.single().signer.shouldNotBeNull().isValid shouldBe true
+        // Подписи целы, но документ изменён — и ответ говорит именно это,
+        // а не VALID при valid=false.
+        result.validationStatus shouldBe AdesValidationStatus.INVALID
+        result.subIndication shouldBe AdesSubIndication.DOCUMENT_MODIFIED
     }
 
     test("a tail that adds a catalog entry other than /DSS is rejected") {
@@ -477,6 +488,62 @@ class PadesServiceIntegrationTest(
         val result = padesService.verify(PadesVerifyRequest().apply { pdf = tampered })
         result.valid shouldBe false
         result.signatures.single().signer.shouldNotBeNull().isValid shouldBe true
+        // Подписи целы, но документ изменён — и ответ говорит именно это,
+        // а не VALID при valid=false.
+        result.validationStatus shouldBe AdesValidationStatus.INVALID
+        result.subIndication shouldBe AdesSubIndication.DOCUMENT_MODIFIED
+    }
+
+    test("a tail that adds /DSS together with /Extensions (ESIC) is accepted") {
+        // Так продлевают подпись Adobe, iText и библиотека DSS: вместе с /DSS
+        // в каталог пишется объявление расширения ESIC. Оно не меняет ни
+        // отображение, ни поведение документа — валидатор НУЦ после
+        // обновления декабря 2026 тоже его пропускает.
+        val signed = padesService.sign(request())
+        val extended = appendRevision(signed.pdf!!) { document ->
+            val certificate = COSStream().apply {
+                createOutputStream().use { it.write(signerCertificate.encoded) }
+                isNeedToBeUpdated = true
+            }
+            val dss = COSDictionary().apply {
+                setItem(COSName.getPDFName("Certs"), COSArray().apply { add(certificate) })
+                isNeedToBeUpdated = true
+            }
+            val esic = COSDictionary().apply {
+                setItem(COSName.getPDFName("BaseVersion"), COSName.getPDFName("1.7"))
+                setInt(COSName.getPDFName("ExtensionLevel"), 5)
+            }
+            val extensions = COSDictionary().apply {
+                setItem(COSName.getPDFName("ESIC"), esic)
+                isNeedToBeUpdated = true
+            }
+            document.documentCatalog.cosObject.apply {
+                setItem(COSName.getPDFName("DSS"), dss)
+                setItem(COSName.getPDFName("Extensions"), extensions)
+                isNeedToBeUpdated = true
+            }
+        }
+
+        val result = padesService.verify(PadesVerifyRequest().apply { pdf = extended })
+        result.valid shouldBe true
+        result.subIndication shouldNotBe AdesSubIndication.DOCUMENT_MODIFIED
+        result.signatures.single().signer.shouldNotBeNull().coversWholeDocument shouldBe false
+    }
+
+    test("/Extensions alone is not validation material, so such a tail is still rejected") {
+        // Разрешено только сопровождать /DSS: хвост, который ничего не несёт
+        // для проверки, остаётся просто дописанными байтами.
+        val signed = padesService.sign(request())
+        val tampered = appendRevision(signed.pdf!!) { document ->
+            document.documentCatalog.cosObject.apply {
+                setItem(COSName.getPDFName("Extensions"), COSDictionary())
+                isNeedToBeUpdated = true
+            }
+        }
+
+        val result = padesService.verify(PadesVerifyRequest().apply { pdf = tampered })
+        result.valid shouldBe false
+        result.subIndication shouldBe AdesSubIndication.DOCUMENT_MODIFIED
     }
 
     test("level LTA adds a document timestamp that covers the whole file") {

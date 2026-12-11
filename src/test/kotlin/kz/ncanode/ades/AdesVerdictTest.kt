@@ -76,6 +76,23 @@ class AdesVerdictTest : FunSpec({
         verdict.subIndication shouldBe AdesSubIndication.SIG_CRYPTO_FAILURE
     }
 
+    test("an unconfirmed certificate without a provable reason is not a crypto failure") {
+        // Так выглядит подпись ключом из чужой иерархии: цепочка не строится,
+        // отзыв и срок в порядке. Вызывающие передают в signatureValid общий
+        // вердикт по подписанту, поэтому он тоже false, хотя криптография цела.
+        val verdict = AdesVerdict.of(
+            signatureValid = false,
+            certificates = listOf(certificate(valid = false)),
+            bindingMatches = true,
+            claimedLevel = AdesLevel.T,
+            at = now,
+            revocationRequested = true,
+        )
+
+        verdict.status shouldBe AdesValidationStatus.INDETERMINATE
+        verdict.subIndication shouldBe null
+    }
+
     test("a signature bound to another certificate is reported as such") {
         val verdict = AdesVerdict.of(
             signatureValid = true,

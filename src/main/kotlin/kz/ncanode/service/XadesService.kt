@@ -36,6 +36,7 @@ import kz.ncanode.wrapper.KeyStoreWrapper
 import kz.ncanode.wrapper.XMLSignatureWrapper
 import org.apache.xml.security.signature.ObjectContainer
 import org.apache.xml.security.transforms.Transforms
+import org.apache.xml.security.transforms.params.XPath2FilterContainer
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.w3c.dom.Element
@@ -64,21 +65,22 @@ class XadesService(
 ) {
 
     /**
-     * Экспериментальный режим: ссылка на документ исключает **все** подписи,
-     * а не только свою (`NCANODE_XADES_EXCLUDE_SIGNATURES`).
+     * Режим `multiSignable` по умолчанию (`NCANODE_XADES_MULTI_SIGNABLE`):
+     * ссылка на документ исключает **все** подписи, а не только свою.
      *
      * Обычный `enveloped-signature` вырезает из покрытия только ту подпись,
      * которая его содержит. Поэтому вторая подпись, добавленная позже, попадает
      * в покрытие первой и ломает её дайджест — если проверяющий не умеет
-     * снимать более поздние подписи, как это делаем мы. XPath снимает все, и
-     * документ с несколькими подписями остаётся проверяемым «в лоб».
+     * снимать более поздние подписи, как это делаем мы (валидатор НУЦ не
+     * умеет). В режиме `multiSignable` документ с несколькими подписями
+     * проверяется «в лоб».
      *
-     * Пока выключен по умолчанию: меняет формат выпускаемых подписей, и прежде
-     * чем менять формат, нужно знать, принимает ли такой трансформ валидатор
-     * НУЦ.
+     * Форма та же, что у одноимённого параметра NCALayer: XPath Filter 2.0
+     * `subtract` над `/descendant::ds:Signature`. Выключен по умолчанию, как и
+     * у NCALayer; запрос может задать режим явно ([XadesSignRequest.multiSignable]).
      */
-    @field:Value("\${ncanode.xades.excludeSignatures:false}")
-    private var excludeSignatures: Boolean = false
+    @field:Value("\${ncanode.xades.multiSignable:false}")
+    private var multiSignableByDefault: Boolean = false
 
     fun sign(request: XadesSignRequest): XadesResponse {
         requirePackagingSupported(request.packaging)
@@ -97,8 +99,9 @@ class XadesService(
                 }
                 envelopeSignature(document, keyStores.first(), request.level, request.tsaPolicy)
             } else {
+                val multiSignable = multiSignableFor(document, request.multiSignable, keyStores.size)
                 for (keyStore in keyStores) {
-                    appendSignature(document, keyStore, request.level, request.tsaPolicy)
+                    appendSignature(document, keyStore, request.level, request.tsaPolicy, multiSignable)
                 }
             }
 
@@ -214,6 +217,7 @@ class XadesService(
                     this.level = request.level
                     this.packaging = request.packaging
                     this.tsaPolicy = request.tsaPolicy
+                    this.multiSignable = request.multiSignable
                 },
             )
             XadesSignBatchResponse.Item(xml = response.xml, level = response.level)
@@ -241,6 +245,7 @@ class XadesService(
         keyStore: KeyStoreWrapper,
         level: AdesLevel,
         tsaPolicy: TsaPolicy?,
+        multiSignable: Boolean,
     ) {
         val certificate = keyStore.certificate
         val x509 = certificate.x509Certificate
@@ -253,8 +258,8 @@ class XadesService(
         document.documentElement.appendChild(xmlSignature.element)
 
         val transforms = Transforms(document.document).apply {
-            if (excludeSignatures) {
-                addTransform(Transforms.TRANSFORM_XPATH, excludeSignaturesXPath(document.document))
+            if (multiSignable) {
+                addTransform(Transforms.TRANSFORM_XPATH2FILTER, subtractSignaturesFilter(document.document))
             } else {
                 addTransform(Transforms.TRANSFORM_ENVELOPED_SIGNATURE)
             }
@@ -702,17 +707,56 @@ class XadesService(
         }
     }
 
-    /** `<ds:XPath>not(ancestor-or-self::ds:Signature)</ds:XPath>` для трансформа. */
-    private fun excludeSignaturesXPath(document: org.w3c.dom.Document): Element {
-        val element = document.createElementNS(DS_NAMESPACE, "ds:XPath")
-        element.setAttributeNS(
-            "http://www.w3.org/2000/xmlns/",
-            "xmlns:ds",
-            DS_NAMESPACE,
-        )
-        element.appendChild(
-            document.createTextNode(XMLSignatureWrapper.EXCLUDE_ALL_SIGNATURES_XPATH),
-        )
+    /**
+     * Режим подписи документа: явный из запроса, иначе — режим подписей, что
+     * уже лежат в документе, иначе — конфигурационный.
+     *
+     * Наследование нужно, чтобы доподписание не выпадало из модели документа:
+     * если все прежние подписи выпущены как `multiSignable`, обычная
+     * `enveloped`-подпись сломала бы следующую за ней (NCALayer в такой
+     * ситуации требует `multiSignable` и от нового подписанта).
+     */
+    private fun multiSignableFor(document: DocumentWrapper, requested: Boolean?, newSigners: Int): Boolean {
+        val existing = signatureElements(document)
+        // Неразбираемую подпись считаем обычной: её покрытие мы не знаем, а
+        // отказывать в подписании из-за неё раньше было не принято.
+        val earlierPlain = existing.count { element ->
+            runCatching { XMLSignatureWrapper(element).excludesAllSignatures() }.getOrDefault(false).not()
+        }
+
+        if (earlierPlain > 0) {
+            // Предупреждение, а не отказ: мы такой документ проверяем, снимая
+            // более поздние подписи. Но валидатор НУЦ этого не делает, и для
+            // него каждая такая прежняя подпись станет недействительной.
+            log.warn(
+                "XML document already has {} signature(s) created without multiSignable; " +
+                    "adding another one invalidates them for the NCALayer validator",
+                earlierPlain,
+            )
+        }
+
+        // Скобки обязательны: элвис связывает сильнее, чем `||`.
+        val multiSignable = requested ?: ((existing.isNotEmpty() && earlierPlain == 0) || multiSignableByDefault)
+
+        if (!multiSignable && newSigners > 1) {
+            log.warn(
+                "Signing XML by {} signers without multiSignable: every signature but the last " +
+                    "will be invalid for the NCALayer validator",
+                newSigners,
+            )
+        }
+        return multiSignable
+    }
+
+    /**
+     * `<dsig-xpath:XPath Filter="subtract">/descendant::ds:Signature</dsig-xpath:XPath>` —
+     * та же конструкция, что строит NCALayer, включая явную привязку `ds`.
+     */
+    private fun subtractSignaturesFilter(document: org.w3c.dom.Document): Element {
+        val element = XPath2FilterContainer
+            .newInstanceSubtract(document, XMLSignatureWrapper.SUBTRACT_ALL_SIGNATURES_XPATH2)
+            .element
+        element.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:ds", DS_NAMESPACE)
         return element
     }
 
