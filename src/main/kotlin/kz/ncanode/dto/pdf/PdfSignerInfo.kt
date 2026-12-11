@@ -1,5 +1,6 @@
 package kz.ncanode.dto.pdf
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import kz.ncanode.dto.certificate.CertificateInfo
 import java.util.Date
 
@@ -28,4 +29,18 @@ data class PdfSignerInfo(
      * соответственно тоже иначе.
      */
     val documentTimestamp: Boolean = false,
+    /**
+     * Сошлось ли значение подписи — без учёта метки и доверия к сертификату.
+     * Служебное, для слоя AdES: `isValid` сводит всё в один флаг, а различать
+     * «подпись испорчена», «метка не прошла» и «сертификат не доверен» ему
+     * нужно. В JSON не выводится. `null` — проверить было нечем.
+     */
+    @get:JsonIgnore
+    val signatureIntact: Boolean? = null,
+    /**
+     * Метка времени подписи: `null` — не заявлена (или до неё не дошло),
+     * `false` — заявлена, но не прошла. Служебное, в JSON не выводится.
+     */
+    @get:JsonIgnore
+    val timestampVerified: Boolean? = null,
 )

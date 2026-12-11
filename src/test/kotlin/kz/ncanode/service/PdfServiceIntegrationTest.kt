@@ -202,6 +202,27 @@ class PdfServiceIntegrationTest(
         verification.signers[0].coversWholeDocument shouldBe true
     }
 
+    test("several signers in one request: each gets its own revision, all valid") {
+        // PDFBox допускает одну подпись на сохранение: раньше второй signer
+        // ронял запрос в 500 «Only one signature may be added in a document».
+        val signed = pdfService.sign(PdfSignRequest().apply {
+            pdf = unsignedPdfBase64
+            signers = listOf(
+                signerOf("individual_valid.p12").apply { reason = "first" },
+                signerOf("legal_ceo_valid.p12").apply { reason = "second" },
+            )
+        }).pdf.shouldNotBeNull()
+
+        val verification = pdfService.verify(PdfVerifyRequest().apply { pdf = signed })
+        verification.valid shouldBe true
+        verification.signers shouldHaveSize 2
+        verification.signers.map { it.reason } shouldBe listOf("first", "second")
+        verification.signers.forEach { it.isValid shouldBe true }
+        // Каждая следующая ревизия подписывает предыдущие: файл целиком
+        // покрывает только последняя подпись.
+        verification.signers.map { it.coversWholeDocument } shouldBe listOf(false, true)
+    }
+
     test("PdfSignerInfo fields populated: reason/location/contactInfo from request") {
         val signed = pdfService.sign(PdfSignRequest().apply {
             pdf = unsignedPdfBase64

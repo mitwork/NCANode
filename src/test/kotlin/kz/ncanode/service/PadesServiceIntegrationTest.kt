@@ -725,6 +725,81 @@ class PadesServiceIntegrationTest(
         response.results[1].status shouldBe 404
     }
 
+    /**
+     * Портит байт CMS первой подписи за [fromEnd] байт до её конца, не сдвигая
+     * ни одного смещения в файле. Конец CMS — это значение подписи на уровне B
+     * и подпись TSA внутри метки на уровне T: подписанные атрибуты метку не
+     * покрывают, поэтому сама подпись при этом остаётся целой.
+     */
+    fun corruptNearCmsEnd(pdfBase64: String, fromEnd: Int = 5): String {
+        val bytes = Base64.getDecoder().decode(pdfBase64)
+        val byteRange = Loader.loadPDF(bytes).use { it.signatureDictionaries.first().byteRange }
+        // /Contents — hex-строка в дыре ByteRange, между `<` и `>`, добитая нулями.
+        val hexStart = byteRange[0] + byteRange[1] + 1
+        fun byteAt(index: Int) = String(bytes, hexStart + 2 * index, 2).toInt(16)
+        val cmsLength = when (val first = byteAt(1)) {
+            in 0..0x7f -> 2 + first
+            else -> {
+                val lengthBytes = first and 0x7f
+                2 + lengthBytes + (0 until lengthBytes).fold(0) { acc, i -> (acc shl 8) or byteAt(2 + i) }
+            }
+        }
+        val target = hexStart + 2 * (cmsLength - fromEnd)
+        val flipped = "%02X".format(byteAt(cmsLength - fromEnd) xor 0xFF)
+        val tampered = bytes.copyOf()
+        flipped.forEachIndexed { i, c -> tampered[target + i] = c.code.toByte() }
+        return Base64.getEncoder().encodeToString(tampered)
+    }
+
+    test("a broken signature value is a crypto failure, not a missing certificate") {
+        // Раньше подписант с несошедшейся подписью пропадал из ответа вместе с
+        // сертификатом, и вердикт был NO_SIGNING_CERTIFICATE_FOUND.
+        val signed = padesService.sign(request(level = AdesLevel.B)).pdf.shouldNotBeNull()
+
+        val result = padesService.verify(PadesVerifyRequest().apply { pdf = corruptNearCmsEnd(signed) })
+
+        result.valid shouldBe false
+        val signature = result.signatures.single()
+        signature.signer.shouldNotBeNull().certificate.shouldNotBeNull()
+        signature.validationStatus shouldBe AdesValidationStatus.INVALID
+        signature.subIndication shouldBe AdesSubIndication.SIG_CRYPTO_FAILURE
+    }
+
+    test("signed content changed in place is a crypto failure too") {
+        // Несовпадение дайджеста содержимого Kalkan сообщает исключением, а не
+        // false. Меняем байт бинарного комментария во второй строке файла:
+        // документ разбирается как прежде, смещения не сдвигаются.
+        val signed = padesService.sign(request(level = AdesLevel.B)).pdf.shouldNotBeNull()
+        val bytes = Base64.getDecoder().decode(signed)
+        val comment = bytes.indexOf('\n'.code.toByte()) + 2
+        bytes[comment] = (bytes[comment].toInt() xor 0x01).toByte()
+
+        val result = padesService.verify(
+            PadesVerifyRequest().apply { pdf = Base64.getEncoder().encodeToString(bytes) },
+        )
+
+        result.valid shouldBe false
+        val signature = result.signatures.single()
+        signature.signer.shouldNotBeNull().certificate.shouldNotBeNull()
+        signature.subIndication shouldBe AdesSubIndication.SIG_CRYPTO_FAILURE
+    }
+
+    test("a broken signature timestamp leaves the signature indeterminate, with its certificate") {
+        // Подпись цела, не прошла метка. Раньше это выглядело как отсутствие
+        // сертификата, а после первой правки — как испорченная подпись.
+        val signed = padesService.sign(request(level = AdesLevel.T)).pdf.shouldNotBeNull()
+
+        val result = padesService.verify(PadesVerifyRequest().apply { pdf = corruptNearCmsEnd(signed) })
+
+        result.valid shouldBe false
+        val signature = result.signatures.single()
+        signature.signer.shouldNotBeNull().certificate.shouldNotBeNull().valid shouldBe true
+        signature.level shouldBe AdesLevel.T
+        signature.verifiedLevel shouldBe AdesLevel.B
+        signature.validationStatus shouldBe AdesValidationStatus.INDETERMINATE
+        signature.subIndication shouldBe AdesSubIndication.TIMESTAMP_INVALID
+    }
+
     test("signing an already signed PDF adds a revision and keeps both signatures valid") {
         // Тот же бизнес-поток, что и в XAdES, но в PDF он устроен иначе:
         // подпись добавляется ревизией поверх, и последняя накрывает файл

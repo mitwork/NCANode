@@ -247,15 +247,25 @@ class PadesService(
             if (signatureFacts != null && !signatureFacts.signingCertificateMatches) {
                 bindingsValid = false
             }
-            val timestamped = signatureFacts?.level?.isAtLeast(AdesLevel.T) == true && signer.isValid
+            val claimsTimestamp = signatureFacts?.level?.isAtLeast(AdesLevel.T) == true
+            val timestamped = claimsTimestamp && signer.isValid
+            // isValid у PdfService включает и метку: при непрошедшей метке он
+            // false, хотя сама подпись может быть цела. Для вердикта отделяем
+            // одно от другого, иначе отказ TSA выглядел бы как испорченная
+            // подпись (SIG_CRYPTO_FAILURE), а не как TIMESTAMP_INVALID.
+            val signatureValid = if (signer.timestampVerified == false) {
+                signer.signatureIntact == true && signer.certificate?.valid == true
+            } else {
+                signer.isValid
+            }
             val verdict = AdesVerdict.of(
-                signatureValid = signer.isValid,
+                signatureValid = signatureValid,
                 certificates = listOfNotNull(signer.certificate),
                 bindingMatches = signatureFacts?.signingCertificateMatches ?: true,
                 claimedLevel = signatureFacts?.level,
                 at = signer.signDate,
                 revocationRequested = revocationRequested,
-                timestampVerified = signatureFacts?.level?.isAtLeast(AdesLevel.T) != true || timestamped,
+                timestampVerified = !claimsTimestamp || signer.timestampVerified == true,
                 embeddedUsed = embeddedUsed,
                 archiveVerified = documentTimestampsValid,
             )
