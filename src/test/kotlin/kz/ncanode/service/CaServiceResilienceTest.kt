@@ -27,8 +27,14 @@ import java.nio.file.Files
  */
 class CaServiceResilienceTest : FunSpec({
 
-    fun buildService(cacheDir: File, url: String): CaService {
-        val directoryService = mockk<DirectoryService>(relaxed = true)
+    fun buildService(
+        cacheDir: File,
+        url: String,
+        directoryService: DirectoryService = mockk(relaxed = true),
+        caCrlService: CrlService = mockk<CrlService>(relaxed = true).also {
+            every { it.verify(any()) } returns CrlStatus(result = CrlResult.UNAVAILABLE)
+        },
+    ): CaService {
         every { directoryService.getCachePathFor(any()) } returns cacheDir
 
         val caConfiguration = mockk<CaConfiguration>(relaxed = true)
@@ -36,8 +42,6 @@ class CaServiceResilienceTest : FunSpec({
         every { caConfiguration.ttl } returns 1440
         every { caConfiguration.urlList } returns mapOf("root" to URI(url).toURL())
 
-        val caCrlService = mockk<CrlService>(relaxed = true)
-        every { caCrlService.verify(any()) } returns CrlStatus(result = CrlResult.UNAVAILABLE)
 
         return spyk(
             CaService(
@@ -75,5 +79,27 @@ class CaServiceResilienceTest : FunSpec({
         service.updateCache(true)
 
         service.rootCertificates.size shouldBe 1
+    }
+
+    test("the CA-CRL check runs without the shared directory monitor") {
+        // Под этим монитором CaService шёл в caCrlService.verify, а оттуда — за
+        // монитором CA-CRL сервиса (уборка после загрузки по CRL DP). Плановое
+        // обновление CA-CRL брало те же два монитора в обратном порядке:
+        // взаимоблокировка обоих потоков планировщика.
+        val cacheDir = Files.createTempDirectory("ca-cache").toFile().apply { deleteOnExit() }
+        File(cacheDir, "root.cer").writeBytes(TestResources.loadBytes("ca/nca_gost2022_test.cer"))
+        val directoryService = mockk<DirectoryService>(relaxed = true)
+        val caCrlService = mockk<CrlService>(relaxed = true)
+        val heldDuringCheck = mutableListOf<Boolean>()
+        every { caCrlService.verify(any()) } answers {
+            heldDuringCheck += Thread.holdsLock(directoryService)
+            CrlStatus(result = CrlResult.UNAVAILABLE)
+        }
+
+        val service = buildService(cacheDir, "http://ca.example/root.cer", directoryService, caCrlService)
+        every { service.downloadCert(any(), any()) } returns null
+        service.updateCache(true)
+
+        heldDuringCheck shouldBe listOf(false)
     }
 })

@@ -205,6 +205,9 @@ class CrlServiceTest : FunSpec({
         status.revocationDate shouldBe utc("2026-06-02T11:39:09Z")
         status.isValidAt(before) shouldBe true
         status.isValidAt(utc("2026-06-03T00:00:00Z")) shouldBe false
+        // Вшитый список называется по номеру. Раньше в ответ уходила строка
+        // шаблона как есть: "embedded#${'$'}{index + 1}".
+        status.file shouldBe "embedded#1"
     }
 
     test("a certificate on hold vouches for nothing, even before the hold") {

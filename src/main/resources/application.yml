@@ -15,6 +15,9 @@ ncanode:
     warmupEnabled: ${NCANODE_CRL_WARMUP_ENABLED:true}
     strict: ${NCANODE_CRL_STRICT:false}
     retries: ${NCANODE_CRL_RETRIES:3}
+    # Бюджет на загрузку одного CRL в секундах — отдельный от requestTimeout
+    # HTTP-клиента: боевой СОС весит ~20 МБ.
+    downloadTimeout: ${NCANODE_CRL_DOWNLOAD_TIMEOUT:300}
     maxSizeMb: ${NCANODE_CRL_MAX_SIZE_MB:64}
     onDemandMaxEntries: ${NCANODE_CRL_ONDEMAND_MAX:64}
     ttl: ${NCANODE_CRL_TTL:1440}
@@ -53,6 +56,7 @@ ncanode:
       warmupEnabled: ${NCANODE_CRL_WARMUP_ENABLED:false}
       strict: ${NCANODE_CRL_STRICT:false}
       retries: ${NCANODE_CRL_RETRIES:3}
+      downloadTimeout: ${NCANODE_CRL_DOWNLOAD_TIMEOUT:300}
       maxSizeMb: ${NCANODE_CRL_MAX_SIZE_MB:64}
       onDemandMaxEntries: ${NCANODE_CRL_ONDEMAND_MAX:64}
       # КУЦ РК обновляет свой СОС не реже раза в 24 часа (приказ №522/НҚ,

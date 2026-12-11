@@ -40,6 +40,13 @@ open class CrlBaseConfiguration : CrlConfiguration {
     override var retries: Int = 3
 
     /**
+     * Бюджет на загрузку одного CRL (см. [CrlConfiguration.downloadTimeout]).
+     * 300 с — 20-МБ список проходит при ~0,6 Мбит/с. Оба конфига мапятся на
+     * один env `NCANODE_CRL_DOWNLOAD_TIMEOUT`.
+     */
+    override var downloadTimeout: Int = 300
+
+    /**
      * Потолок размера скачиваемого CRL (см. [CrlConfiguration.maxSizeMb]).
      * 64 МБ — примерно трёхкратный запас к боевому `nca_gost_2022.crl`
      * (~20 МБ). Оба конфига мапятся на один env `NCANODE_CRL_MAX_SIZE_MB`.

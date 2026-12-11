@@ -408,7 +408,7 @@ class CertificateService(
         signature.update(data.toByteArray(StandardCharsets.UTF_8))
         Base64.getEncoder().encodeToString(signature.sign())
     } catch (e: GeneralSecurityException) {
-        throw ServerException("Cannot sign data: ${'$'}{e.message}", e)
+        throw ServerException("Cannot sign data: ${e.message}", e)
     }
 
     companion object {
