@@ -3,6 +3,11 @@
 # Включается вместе с ним — @ActiveProfiles("test", "reference"), значения
 # отсюда перекрывают тестовые.
 ncanode:
+  system:
+    # Свой каталог кэша: с общим каждый профиль при уборке удалял CRL и CA
+    # другого как «не из конфигурации», и следующий прогон качал всё заново —
+    # в том числе 20-МБ боевой CRL.
+    cacheDir: ${java.io.tmpdir}/ncanode-reference-cache
   crl:
     url: http://crl.pki.gov.kz/nca_rsa_2022.crl http://crl.pki.gov.kz/nca_gost_2022.crl
     delta:

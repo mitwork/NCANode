@@ -45,7 +45,7 @@ class CadesInspectorTest : FunSpec({
     val signerCertificate = signerKeyStore.certificate.x509Certificate
 
     val testCrl = CertificateFactory.getInstance("X.509")
-        .generateCRL(TestResources.loadBytes("crl/nca_gost2022_test.crl").inputStream()) as X509CRL
+        .generateCRL(TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl").inputStream()) as X509CRL
 
     /** Подписывает данные атрибутами уровня B; [extra] попадает в SignedData.crls. */
     fun sign(extra: List<Any> = emptyList()): CMSSignedData {

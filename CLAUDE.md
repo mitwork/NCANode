@@ -18,7 +18,7 @@
   improvements'ами (CRL cache, OCSP parallel, CAdES-T fixes, request log,
   health indicator). Сохранена для возможности PR'а в upstream
   malikzh/NCANode. v4 в upstream не пойдёт (другой язык).
-- **Состояние v4:** functional + 515 тестов (+21 эталон NCALayer, когда
+- **Состояние v4:** functional + 524 теста (+21 эталон NCALayer, когда
   боевая PKI отвечает) / **90% coverage**.
   CI/CD обновлён под Java 25 + actions из demo-pki-center.
   Batch endpoints (issue #212) реализованы для всех сервисов.
@@ -34,7 +34,7 @@
 | **Gradle** | 9.5.1 |
 | **Jakarta EE** | jakarta.* (НЕ javax.* кроме JDK-native xml/naming/security.auth) |
 | **Jackson** | 3 (tools.jackson.*) через jackson-module-kotlin — без Jackson 2 fallback'а |
-| **Кriptoprovider** | Kalkan 0.7.8 + kalkancrypt-xmldsig 0.5 (flatDir `lib/`) |
+| **Кriptoprovider** | Kalkan 0.7.8 + kalkancrypt-xmldsig 0.5 (flatDir `lib/`) — побайтно те же, что в SDK 2.0 (сертифицированная сборка — 0.7.6, см. quirk #48) |
 | **TLS/PKI deps** | BouncyCastle bcprov/bcpkix-jdk18on 1.84, Santuario xmlsec 4.0.3, wss4j 4.0.0 (без OpenSAML), pdfbox 3.0.3, jaxws-rt 4.0.3 (SAAJ runtime для WsseService), springdoc 3.0.3 |
 | **HTTP client** | JDK `java.net.http.HttpClient` (Java 11+), без внешней зависимости |
 | **Тесты** | Kotest 6.2 (JUnit 5 runner) + MockK 1.14 + spring-boot-starter-test |
@@ -160,7 +160,8 @@ src/test/kotlin/kz/ncanode/
   TestResources.kt            ← общий helper. KalkanProvider bootstrap +
                                 loadAsBase64 / loadBytes + P12_PASSWORD
   crl/CrlIndexTest            ← эквивалентность потокового разбора JDK-парсеру
-                                (посписочно по всем 54 записям реального CRL),
+                                (посписочно по всем записям обоих снимков CRL —
+                                54 и 151), отзывы тест-пака в CRL,
                                 GOST-подпись, sidecar, битый индекс, не-CRL
   util/                       ← UtilTest, KalkanUtilTest
   wrapper/                    ← 4 файла: Certificate / Document / Kalkan / KeyStore
@@ -171,8 +172,10 @@ src/test/kotlin/kz/ncanode/
     WsseServiceIntegrationTest         ← sign/verify + signBatch/verifyBatch
     JwtServiceIntegrationTest          ← GG2015 encode+decode + batch
     PdfServiceIntegrationTest          ← CAdES-T + signBatch/verifyBatch
-    CrlServiceTest                     ← pure unit MockK: REVOKED через mock X509CRL,
-                                         ACTIVE на реальных CRL, foreign-CA filter
+    CrlServiceTest                     ← pure unit MockK: REVOKED на реальном CRL
+                                         и на моке, EXPIRED на протухшем снимке,
+                                         superseded vs certificateHold по времени,
+                                         foreign-CA filter
     OcspServiceTest                    ← pure unit MockK: nonce, null issuer, HTTP errors
     TspServiceTest                     ← pure unit MockK: generateNonce, info(не-TSP)
     CrlWarmupServiceTest               ← pure unit MockK
@@ -189,11 +192,16 @@ src/test/resources/
   application-test.yml        ← test profile, points to test.pki.gov.kz
   README.md                   ← полное описание test-pack'а
   ca/                         ← root_test_gost_2022.cer, nca_gost2022_test.cer
-  crl/                        ← nca_gost2022_test.crl, nca_gost2022_d_test.crl
+  crl/                        ← два снимка тестовой PKI (quirk #48):
+                                nca_gost2022{,_d}_test-2025-04.crl — протухший
+                                nca_gost2022{,_d}_test-2026-10.crl — с отзывами
+                                тест-пака
   p12/                        ← 11 ключей из NCA SDK 2.0, пароль Qwerty12:
                                 individual_{valid,revoked}.p12
-                                legal_{ceo,employee}_{valid,revoked}.p12
-                                legal_{can_sign,treasury,infosystem}_valid.p12
+                                legal_ceo_{valid,revoked}.p12
+                                legal_employee_{superseded,revoked}.p12
+                                legal_treasury_superseded.p12
+                                legal_{can_sign,infosystem}_valid.p12
                                 expired_individual.p12, expired_legal_ceo.p12
                                   (период 2024-2025, истёкшие на 2026+)
   cms/, xml/, wsse/, pdf/     ← .gitkeep — артефакты генерируются in-test
@@ -207,9 +215,12 @@ JWT/PDF/X509/PKCS12) начнёт возвращать `valid=false` из-за `
 зависят от того, что OCSP test.pki.gov.kz продолжает отдавать REVOKED по их
 серийникам (после ротации SDK-пака слетит). Процедура обновления: перекачать
 NCA SDK 2.0 test pack, заменить p12 в `p12/`, сверить новый период валидности,
-обновить эту дату.
+обновить эту дату. Исключения: `legal_can_sign_valid` действует до 2027-06-16,
+`legal_infosystem_valid` (шаблон «цифровая система», 3 года) — до 2029-05-07.
+⚠️ Статус ключа сверять с OCSP, а не по имени файла в SDK: НУЦ перевыпускает
+ключи, и в папках `valid` SDK лежат уже отозванные (quirk #48).
 
-515 тестов (+21 эталон NCALayer, когда боевая PKI отвечает) /
+524 теста (+21 эталон NCALayer, когда боевая PKI отвечает) /
 **90% line coverage**.
 
 ## test.pki.gov.kz — официальная тестовая PKI
@@ -228,16 +239,15 @@ http://test.pki.gov.kz/tsp/
 Если интеграционные тесты падают на CI — проверить network доступ к этому
 хосту первым делом.
 
-⚠️ **NCA test-pack p12 не отзываются через CRL.** `nca_gost2022_test.crl`
-содержит 54 entry, но ни одного нашего `*_revoked.p12` среди них — отзывы
-для них публикуются только через OCSP. Поэтому в `CrlServiceTest`
-REVOKED-ветка покрывается через mock'нутый `CrlIndex`, а не реальные данные.
+Отзывы тест-пака видны и в OCSP, и (с выпуска октября 2026) в CRL — quirk #48.
+⚠️ Время отзыва в тестовом CRL на 5 часов позже, чем в её OCSP; на боевой PKI
+совпадает.
 
 ## Команды (cheatsheet)
 
 ```bash
 ./gradlew bootJar                # сборка
-./gradlew test                   # 515 тестов + JaCoCo report
+./gradlew test                   # 524 теста + JaCoCo report
 ./gradlew test jacocoTestReport  # явно
 
 java -jar build/libs/NCANode-4.0.0-SNAPSHOT.jar  # запуск приложения
@@ -408,12 +418,11 @@ issuer = null → OCSP UNKNOWN, тест ломается случайным о�
 reflection в любом случае; protected мешало unit-тестам напрямую вызвать
 метод без поднятия Spring MVC. Стандартная практика — public.
 
-### 21. CrlService.verify REVOKED — через mock X509CRL, не реальный
-NCA публикует отзывы наших test-pack p12 только через OCSP. В CRL'ях
-`nca_gost2022_test.crl` (54 entry) + delta (0 entry) их нет. CrlServiceTest
-покрывает pipeline `verify` через mock'нутый `CrlIndex.find` → RevokedEntry
-(до quirk #34 — через mock'нутый `X509CRL.isRevoked`). Сам поиск по индексу
-проверяется отдельно в `CrlIndexTest` на реальных данных.
+### 21. CrlService.verify REVOKED — на моке и (с декабря 2026) на реальном CRL
+До выпуска октября 2026 тестовая PKI публиковала отзывы тест-пака только через
+OCSP, и REVOKED в `CrlServiceTest` покрывался mock'нутым `CrlIndex.find` →
+RevokedEntry. Мок остался (pipeline со свежим `nextUpdate`), а рядом — тесты
+на снимке `nca_gost2022_test-2026-10.crl`, quirk #48.
 
 ### 22. Batch endpoints — partial response, top-level всегда 200
 См. отдельный раздел "Batch endpoints" выше. Aggregate `valid` намеренно
@@ -689,11 +698,11 @@ fallback принимает только `fresh` ACTIVE, а `fresh` считал
 - Загрузка delta не изменилась (по-прежнему per-endpoint скачивание;
   merge — только на этапе verify).
 
-Консервативность при кривой delta: repo-фикстуры тест-PKI содержат delta
-с `CRLNumber`=10 при `baseCRLNumber`=14 (delta старше своего base) — не
-применима (`14 < 10` = false), безопасно игнорируется, работаем на full.
-Поэтому live-интеграционные тесты не изменились (тест-pack cert'ы всё равно
-не отзываются через CRL — только OCSP, quirk #21).
+Консервативность при кривой delta: тестовая PKI ни разу не выпустила
+применимую delta. Снимок 2025-04 — `CRLNumber`=10 при `baseCRLNumber`=14
+(delta старше своего base), снимок 2026-10 — `baseCRLNumber`=167 при
+`CRLNumber` полного 166. Обе неприменимы, безопасно игнорируются, работаем на
+full.
 
 Покрытие: `CrlServiceTest` +4 кейса (delta отзывает; removeFromCRL снимает;
 неприменимая delta игнорируется; freshness от delta). Тесты 219 → **223**,
@@ -876,8 +885,8 @@ CRL и повреждённая база как новый режим отказ
 - **`NCANODE_CRL_CACHE_ENABLED=false`** теперь означает «переоткрывать индекс
   на каждый verify» (mmap + чтение заголовка), а не «парсить CRL заново».
 
-Страховка от собственного разбора ASN.1 — `CrlIndexTest`: каждая из 54 записей
-реального `nca_gost2022_test.crl` сверяется с тем, что о ней говорит JDK
+Страховка от собственного разбора ASN.1 — `CrlIndexTest`: каждая запись обоих
+снимков тестового CRL (54 и 151) сверяется с тем, что о ней говорит JDK
 (серийник, дата, причина), плюс метаданные, GOST-подпись реальным ключом CA,
 переиспользование и перестроение sidecar'а, битый индекс, не-CRL, обрезанный
 DER. Валидация на проде: warmup проверил подписи 7 реальных CRL НУЦ
@@ -1175,7 +1184,7 @@ DER-ридер CRL на обрезанных и не-DER входах; повт�
   добавлены в `CertificateKeyUser`; `UID` (OID цифровой системы),
   `businessCategory` (код клиента Казначейства) и `DC` (роль) — в
   `CertificateSubject`. Все они есть на наших же тестовых ключах
-  (`legal_infosystem_valid.p12`, `legal_treasury_valid.p12`), то есть занижали
+  (`legal_infosystem_valid.p12`, `legal_treasury_superseded.p12`), то есть занижали
   вывод `/x509/info` уже сегодня. Попутно чинилось отчество: `X500Principal
   .toString()` печатает его как `GIVENNAME`, а разбор ждал только `G`, поэтому
   `subject.lastName` был пуст на ВСЕХ сертификатах НУЦ. `businessCategory`
@@ -1207,9 +1216,10 @@ DER-ридер CRL на обрезанных и не-DER входах; повт�
 - **`CrlResult.EXPIRED`** (п. 18.5): CRL за пределами `nextUpdate` больше не даёт
   положительного вердикта. Нефатален ровно тогда, когда есть авторитетный ACTIVE
   от OCSP — п. 16.2 разрешает проверять отзыв «посредством OCSP **либо** CRL».
-  REVOKED из протухшего списка остаётся в силе. ⚠️ CRL-фикстуры в репозитории
-  протухли (nextUpdate — октябрь 2025), поэтому юнит-тесты на них ждут EXPIRED,
-  а ACTIVE проверяется на mock'ах и живых списках.
+  REVOKED из протухшего списка остаётся в силе. ⚠️ Снимок CRL 2025-04 протух
+  (nextUpdate — октябрь 2025), поэтому юнит-тесты на нём ждут EXPIRED, а ACTIVE
+  проверяется на mock'ах и живых списках. Снимок 2026-10 используется только
+  для REVOKED, чтобы тесты не зависели от даты прогона.
 - **`permitsSignature`** (п. 16.4): `keyUsage` должен разрешать digitalSignature
   либо nonRepudiation; отсутствие расширения — не ограничение. ⚠️ Требование
   относится к сертификату ПОДПИСАНТА, поэтому включается флагом
@@ -1303,6 +1313,45 @@ NCALayer с декабря 2026». Тестовая страница — `script
   подписанта сверялся со списком категорий без шаблонов ИС, мы по EKU не
   фильтруем (quirk #46).
 
+
+### 48. Тестовые данные и криптопровайдер SDK (декабрь 2026)
+Сверка `lib/` и `src/test/resources/` с SDK 2.0 (changelog по 19.11.2026) и с
+NCALayer 11.12.2026.
+
+**Криптопровайдер.** `knca_provider_jce_kalkan-0.7.8.jar` и
+`kalkancrypt-xmldsig-0.5.jar` побайтно совпадают с SDK; NCALayer использует тот
+же 0.7.8. Обновлять нечего.
+- **Сертифицированная сборка — 0.7.6** (`kalkancrypt-0.7.6-certified.jar` в SDK),
+  а не 0.7.8 («current»). Разница клиентская: ГОСТ-2015 на чипе удостоверения
+  (0.7.6), OCSP сторонних УЦ (0.7.7), Kaztoken по NFC (0.7.8). Если заказчик
+  требует сертифицированное СКЗИ — нужна 0.7.6; на ней мы не прогонялись.
+- **xmldsig 0.5.2 у NCALayer нам не нужен**: единственная правка Kalkan —
+  закрытие потока в `XMLX509Certificate`; внутрь упакованы xmlsec 3.0.2 и slf4j
+  (конфликт с нашим 4.0.3). URI фильтра в `pkigovkz.xml` там тот же ошибочный
+  (quirk #47) — ручная регистрация по-прежнему нужна.
+
+**Тестовые CRL — два снимка** (`crl/*-2025-04.crl`, `crl/*-2026-10.crl`). Старый
+протух навсегда — на нём детерминированные EXPIRED. В новом (до 2027-04-17)
+впервые есть отзывы тест-пака; тесты берут из него только REVOKED, поэтому от
+даты не зависят. Живой CRL `test.pki.gov.kz` совпадает с ним.
+
+**Три ключа `_valid` оказались отозваны** с причиной `superseded` (НУЦ их
+перевыпустил): employee и treasury с 2026-06-02, can_sign с 2026-06-16. Тесты
+не краснели, потому что брали их только для разбора EKU/subject. Переименованы
+в `*_superseded.p12`; `legal_can_sign_valid.p12` заменён на перевыпущенный из
+SDK. Для employee и treasury свежих ключей в SDK нет — в его папках `valid`
+лежат эти же отозванные файлы.
+
+Особенности тестовой PKI, найденные по ходу (на боевой их нет):
+- время отзыва в CRL на 5 часов позже, чем в OCSP (`14:57:29Z` против
+  `09:57:29Z`) — похоже на время Алматы с пометкой UTC. На боевой CRL и OCSP
+  совпадают до секунды (сверено на свежих записях delta);
+- `deltaCRLIndicator` в delta 2026-10 не critical (RFC 5280 §5.2.4 требует);
+- в SDK перепутаны папки «Информационная система» и «Казначейство клиент».
+
+Попутно: профили `test` и `reference` делили каталог кэша, и уборка одного
+удаляла CRL и CA другого — каждый прогон эталонов качал 20-МБ боевой CRL
+заново. У `reference` теперь свой `ncanode-reference-cache`.
 
 ## Что не покрыто тестами (≈441 line)
 

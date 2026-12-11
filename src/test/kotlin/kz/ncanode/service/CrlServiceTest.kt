@@ -37,13 +37,20 @@ import java.util.Date
 import javax.security.auth.x500.X500Principal
 
 /**
- * Unit-проверка CrlService.verify против реального CRL'я из репо
- * (`nca_gost2022_test.crl`). HTTP-слой полностью замокан — реальные
- * скачивания/расписания не запускаются.
+ * Unit-проверка CrlService.verify против реальных CRL тестовой PKI из репо.
+ * HTTP-слой полностью замокан — реальные скачивания/расписания не запускаются.
+ *
+ * Пар списков две, и у каждой своя роль:
+ *  - апрель 2025 (`*-2025-04.crl`) давно протух — на ней проверяется, что
+ *    протухший список не даёт положительного вердикта; результат от даты
+ *    прогона не зависит;
+ *  - октябрь 2026 (`*-2026-10.crl`) содержит отзывы ключей из тест-пака — на
+ *    ней REVOKED проверяется на настоящих данных, а не на моках. Отзыв
+ *    переживает протухание списка, поэтому и эти тесты от даты не зависят.
  *
  * Покрывает:
- *  - REVOKED для отозванного сертификата (`individual_revoked.p12` есть в CRL),
- *  - ACTIVE для валидного (`individual_valid.p12`),
+ *  - REVOKED для отозванного сертификата (`individual_revoked.p12`),
+ *  - EXPIRED для неотозванного по протухшему списку (`individual_valid.p12`),
  *  - UNAVAILABLE, когда проверять нечем (выключен / чужой CA / отброшенные CRL),
  *  - freshness ACTIVE-вердикта по nextUpdate (основа OCSP→CRL fallback'а),
  *  - short-circuit на `isEnabled=false` — verify не должен трогать диск.
@@ -55,7 +62,7 @@ class CrlServiceTest : FunSpec({
     // Индексируем оба CRL'я один раз на spec. CrlIndex работает поверх файла
     // на диске (рядом кладётся файл-спутник .crl.idx), поэтому ресурсы
     // выкладываем во временный каталог.
-    // NCA публикует full ("nca_gost2022_test.crl") и delta ("nca_gost2022_d_test.crl"):
+    // NCA публикует full ("nca_gost2022_test-2025-04.crl") и delta ("nca_gost2022_d_test-2025-04.crl"):
     // отзывы могут лежать в любом из них в зависимости от времени отзыва
     // относительно последнего cut'а full CRL.
     val crlDir = Files.createTempDirectory("ncanode-crl-test").toFile().apply { deleteOnExit() }
@@ -66,7 +73,7 @@ class CrlServiceTest : FunSpec({
         return CrlIndex.of(file)
     }
 
-    val gostCrlFull: CrlIndex = indexOf("nca_gost2022_test.crl")
+    val gostCrlFull: CrlIndex = indexOf("nca_gost2022_test-2025-04.crl")
 
     /**
      * Тот же список, но разобранный: вшитый в подпись материал приходит
@@ -74,9 +81,19 @@ class CrlServiceTest : FunSpec({
      */
     val gostCrlParsed: java.security.cert.X509CRL =
         java.security.cert.CertificateFactory.getInstance("X.509")
-            .generateCRL(TestResources.loadBytes("crl/nca_gost2022_test.crl").inputStream())
+            .generateCRL(TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl").inputStream())
                 as java.security.cert.X509CRL
-    val gostCrlDelta: CrlIndex = indexOf("nca_gost2022_d_test.crl")
+    val gostCrlDelta: CrlIndex = indexOf("nca_gost2022_d_test-2025-04.crl")
+
+    // Октябрь 2026: в нём уже есть отзывы тест-пака. Время отзыва в этом
+    // списке на 5 часов позже, чем отдаёт OCSP тестовой PKI (на боевой
+    // совпадает), поэтому сверяемся с самим списком, а не с OCSP.
+    val currentCrlFull: CrlIndex = indexOf("nca_gost2022_test-2026-10.crl")
+    val currentCrlDelta: CrlIndex = indexOf("nca_gost2022_d_test-2026-10.crl")
+    val currentCrlParsed: java.security.cert.X509CRL =
+        java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCRL(TestResources.loadBytes("crl/nca_gost2022_test-2026-10.crl").inputStream())
+                as java.security.cert.X509CRL
 
     // Индекс-заглушка: издатель совпадает, критичных расширений нет, ничего не
     // отозвано, номера CRL отсутствуют. Конкретные тесты доопределяют нужное.
@@ -99,7 +116,12 @@ class CrlServiceTest : FunSpec({
         every { canRead() } returns true
     }
 
-    fun buildService(crlEnabled: Boolean = true, cacheEnabled: Boolean = false): CrlService {
+    fun buildService(
+        crlEnabled: Boolean = true,
+        cacheEnabled: Boolean = false,
+        fullIndex: CrlIndex = gostCrlFull,
+        deltaIndex: CrlIndex = gostCrlDelta,
+    ): CrlService {
         val crlConfig = mockk<CrlConfiguration>(relaxed = true).apply {
             every { isEnabled } returns crlEnabled
             every { isCacheEnabled } returns cacheEnabled  // false обходит in-memory кэш — loadIndex вызывается напрямую
@@ -129,18 +151,79 @@ class CrlServiceTest : FunSpec({
                 else -> emptyList()
             }
         }
-        every { service.loadIndex(fullFile) } returns gostCrlFull
-        every { service.loadIndex(deltaFile) } returns gostCrlDelta
+        every { service.loadIndex(fullFile) } returns fullIndex
+        every { service.loadIndex(deltaFile) } returns deltaIndex
         return service
     }
 
+    fun certificateOf(p12: String) = kalkanWrapper.read(
+        TestResources.loadAsBase64("p12/$p12"), null, TestResources.P12_PASSWORD,
+    ).certificate
+
+    fun utc(instant: String): Date = Date.from(java.time.Instant.parse(instant))
+
+    fun issuerWrapper(): kz.ncanode.wrapper.CertificateWrapper =
+        kz.ncanode.wrapper.CertificateWrapper(
+            java.security.cert.CertificateFactory.getInstance("X.509", KalkanProvider.PROVIDER_NAME)
+                .generateCertificate(TestResources.loadBytes("ca/nca_gost2022_test.cer").inputStream())
+                as java.security.cert.X509Certificate,
+        )
+
+    test("verify() returns REVOKED from the real October 2026 list") {
+        // До этого выпуска отзывы тест-пака публиковались только через OCSP, и
+        // REVOKED проверялся лишь на моке (тест ниже).
+        val status = buildService(fullIndex = currentCrlFull, deltaIndex = currentCrlDelta)
+            .verify(certificateOf("individual_revoked.p12"))
+
+        status.result shouldBe CrlResult.REVOKED
+        status.revocationDate shouldBe utc("2026-05-08T14:57:29Z")
+        status.reason shouldBe java.security.cert.CRLReason.CERTIFICATE_HOLD.toString()
+    }
+
+    test("verify() ignores the October 2026 delta: it points at a newer base") {
+        // У тестовой PKI delta снова ссылается на base, которого нет: в ней
+        // baseCRLNumber 167, у полного списка CRLNumber 166 (RFC 5280 §5.2.4).
+        // Применить её нельзя — вердикт берётся из полного списка.
+        val status = buildService(fullIndex = currentCrlFull, deltaIndex = currentCrlDelta)
+            .verify(certificateOf("legal_employee_superseded.p12"))
+
+        status.result shouldBe CrlResult.REVOKED
+        status.file shouldBe "nca_gost2022_test.crl"
+    }
+
+    test("a superseded certificate still vouches for signatures made before the revocation") {
+        // Темпоральная политика отзыва (RevocationPolicy) на настоящих данных:
+        // superseded — добропорядочная причина, подпись до отзыва остаётся
+        // действительной, после — нет. Список выпущен позже момента подписи,
+        // но до истечения сертификата — значит, свидетельствует о нём.
+        val cert = certificateOf("legal_employee_superseded.p12").apply { issuerCertificate = issuerWrapper() }
+        val before = utc("2026-06-01T00:00:00Z")
+
+        val status = buildService().statusOf(cert, listOf(currentCrlParsed), before)
+
+        status.result shouldBe CrlResult.REVOKED
+        status.revocationDate shouldBe utc("2026-06-02T11:39:09Z")
+        status.isValidAt(before) shouldBe true
+        status.isValidAt(utc("2026-06-03T00:00:00Z")) shouldBe false
+    }
+
+    test("a certificate on hold vouches for nothing, even before the hold") {
+        // certificateHold консервативно считается ретроактивным: приостановку
+        // объявляют, когда с ключом что-то не так, и момент начала неизвестен.
+        val cert = certificateOf("individual_revoked.p12").apply { issuerCertificate = issuerWrapper() }
+        val before = utc("2026-05-08T12:00:00Z")
+
+        val status = buildService().statusOf(cert, listOf(currentCrlParsed), before)
+
+        status.result shouldBe CrlResult.REVOKED
+        status.isValidAt(before) shouldBe false
+    }
+
     test("verify() returns REVOKED when CRL marks cert as revoked") {
-        // NCA test-pack p12 в реальные test.pki.gov.kz CRL'и не попали
-        // (отзывы там обслуживаются через OCSP, а не CRL). Поэтому REVOKED-ветка
-        // покрывается через mock'нутый CrlIndex, который объявляет cert
-        // отозванным. Цель — проверить CrlService.verify pipeline (issuer-match,
-        // signature skip при null issuerKey, поиск по индексу), а не сам
-        // двоичный поиск (он покрыт отдельно в CrlIndexTest).
+        // То же через mock'нутый CrlIndex со свежим nextUpdate: проверяет
+        // pipeline CrlService.verify (issuer-match, signature skip при null
+        // issuerKey, поиск по индексу) независимо от состава реальных списков.
+        // Сам двоичный поиск покрыт отдельно в CrlIndexTest.
         val ks = kalkanWrapper.read(
             TestResources.loadAsBase64("p12/individual_valid.p12"),
             null, TestResources.P12_PASSWORD,
@@ -508,13 +591,6 @@ class CrlServiceTest : FunSpec({
     }
 
     // ---- вшитые CRL: выбор по покрытию момента ----
-
-    fun issuerWrapper(): kz.ncanode.wrapper.CertificateWrapper =
-        kz.ncanode.wrapper.CertificateWrapper(
-            java.security.cert.CertificateFactory.getInstance("X.509", KalkanProvider.PROVIDER_NAME)
-                .generateCertificate(TestResources.loadBytes("ca/nca_gost2022_test.cer").inputStream())
-                as java.security.cert.X509Certificate,
-        )
 
     test("embedded CRL covering the moment gives a verdict") {
         // Проверка подписи на момент её создания: CRL той поры покрывает этот

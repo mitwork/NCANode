@@ -44,7 +44,7 @@
 - **Spring Boot** 4.0.x, **Gradle** 9.5.x
 - Jakarta EE (без `javax.*` кроме JDK-native)
 - KalkanCrypt 0.7.8, BouncyCastle 1.84, Apache Santuario 4.0.x, Apache PDFBox 3.0.x
-- Тесты: Kotest 5.9 + MockK + Spring Boot Test
+- Тесты: Kotest 6.2 + MockK + Spring Boot Test
 
 ## Официальная группа в Telegram
 
@@ -121,6 +121,23 @@ Swagger UI поднимается локально по адресу `http://loc
 
 1. Подставить библиотеки KalkanCrypt (`knca_provider_jce_kalkan-*.jar` и `kalkancrypt-xmldsig-*.jar`) в директорию `lib/` (Их можно запросить [тут](https://pki.gov.kz/developers/))
 2. `./gradlew bootJar`
+
+Какие файлы SDK 2.0 нужны и под какими именами их положить:
+
+| В SDK (`Java/`) | В `lib/` |
+|---|---|
+| `provider/kalkancrypt-0.7.8-current.jar` | `knca_provider_jce_kalkan-0.7.8.jar` |
+| `xmldsig/kalkancrypt-xmldsig-0.5.jar` | `kalkancrypt-xmldsig-0.5.jar` |
+
+Версии заданы в `build.gradle.kts`. NCANode собирается и тестируется на 0.7.8 —
+той же версии, что использует NCALayer.
+
+**Сертифицированная сборка.** В SDK есть и `provider/kalkancrypt-0.7.6-certified.jar`:
+сертификат соответствия выдан на версию 0.7.6. Изменения 0.7.7 и 0.7.8 касаются
+клиентских сценариев (OCSP сторонних УЦ, Kaztoken по NFC), серверу они не нужны.
+Если требуется именно сертифицированное СКЗИ, положите её как
+`knca_provider_jce_kalkan-0.7.6.jar` и поменяйте версию в `build.gradle.kts`.
+На 0.7.6 NCANode пока не проверялся — прогоните тесты (`./gradlew test`).
 
 Собранный jar будет лежать здесь: `build/libs/NCANode-<version>.jar` (по умолчанию `4.0.0-SNAPSHOT`).
 
