@@ -36,6 +36,13 @@ jobs:
         with:
           output: ./docs/_site/swagger-ui
           spec-file: openapi.yml
+          # Без версии action берёт swagger-ui 3, а он не рендерит OpenAPI 3.1
+          # (openapi.yml — 3.1.0): страница Swagger выходила пустой.
+          version: ^5.0.0
+        env:
+          # Диапазон версий action разрешает через API GitHub; без токена
+          # упирается в лимит анонимных запросов.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
