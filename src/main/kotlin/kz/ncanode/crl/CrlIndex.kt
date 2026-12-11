@@ -1,5 +1,6 @@
 package kz.ncanode.crl
 
+import kz.ncanode.util.writeAtomically
 import org.slf4j.LoggerFactory
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -9,9 +10,7 @@ import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.PublicKey
 import java.security.Signature
@@ -307,8 +306,7 @@ class CrlIndex private constructor(
             // Тело выравниваем по 8 байт: дальше по нему читают getLong.
             val bodyOffset = align(FIXED_HEADER_SIZE + variable.size)
 
-            val tmpPath = indexFile.toPath().resolveSibling(indexFile.name + ".tmp")
-            try {
+            writeAtomically(indexFile.toPath()) { tmpPath ->
                 DataOutputStream(Files.newOutputStream(tmpPath).buffered()).use { out ->
                     out.writeInt(MAGIC)
                     out.writeInt(FORMAT_VERSION)
@@ -328,20 +326,6 @@ class CrlIndex private constructor(
                     for (index in order) out.write(serials, index * stride, stride)
                     for (index in order) out.writeLong(dates[index])
                     for (index in order) out.write(reasons[index].toInt())
-                }
-                try {
-                    Files.move(
-                        tmpPath, indexFile.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
-                    )
-                } catch (e: AtomicMoveNotSupportedException) {
-                    Files.move(tmpPath, indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                }
-            } finally {
-                try {
-                    Files.deleteIfExists(tmpPath)
-                } catch (e: IOException) {
-                    log.debug("Could not remove temporary CRL index {}: {}", tmpPath, e.message)
                 }
             }
 

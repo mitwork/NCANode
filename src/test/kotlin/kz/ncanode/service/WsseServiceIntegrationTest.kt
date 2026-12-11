@@ -111,7 +111,8 @@ class WsseServiceIntegrationTest(
         response.results shouldHaveSize 3
         response.results[0].status shouldBe 200
         response.results[0].xml.shouldNotBeNull()
-        response.results[1].status shouldBe 500
+        // Неразборчивый XML — ошибка во входных данных (раньше 500).
+        response.results[1].status shouldBe 400
         response.results[1].xml shouldBe null
         response.results[2].status shouldBe 200
         response.results[2].xml.shouldNotBeNull()
@@ -120,8 +121,15 @@ class WsseServiceIntegrationTest(
     test("malformed XML is a client error, not a server failure") {
         // Конверт приходит от клиента: битый XML — его ошибка, и отвечать на
         // неё пятисоткой значит валить вину на себя.
-        shouldThrow<kz.ncanode.exception.ApplicationException> {
+        // Раньше общий catch заворачивал 400 от разбора в 500.
+        shouldThrow<kz.ncanode.exception.ClientException> {
             wsseService.verify("<soap:Envelope", false, false)
+        }
+    }
+
+    test("well-formed XML that is not a SOAP envelope is a client error too") {
+        shouldThrow<kz.ncanode.exception.ClientException> {
+            wsseService.verify("<doc><data>not soap</data></doc>", false, false)
         }
     }
 

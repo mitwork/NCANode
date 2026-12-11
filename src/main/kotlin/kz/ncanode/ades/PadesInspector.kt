@@ -3,7 +3,7 @@ package kz.ncanode.ades
 import kz.gov.pki.kalkan.ocsp.BasicOCSPResp
 import kz.gov.pki.kalkan.ocsp.OCSPResp
 import kz.ncanode.dto.ades.AdesLevel
-import org.apache.pdfbox.Loader
+import kz.ncanode.util.loadPdf
 import org.apache.pdfbox.cos.COSArray
 import org.apache.pdfbox.cos.COSBase
 import org.apache.pdfbox.cos.COSDictionary
@@ -57,7 +57,7 @@ object PadesInspector {
      * `document.signatureDictionaries`.
      */
     fun inspect(pdfBytes: ByteArray, provider: Provider): List<SignatureFacts> =
-        Loader.loadPDF(pdfBytes).use { document ->
+        loadPdf(pdfBytes).use { document ->
             val crls = dssCrls(document)
             val ocspSerials = dssOcspSerials(document)
             val dictionaries = document.signatureDictionaries
@@ -151,7 +151,7 @@ object PadesInspector {
      * нельзя.
      */
     fun embeddedMaterial(pdfBytes: ByteArray): EmbeddedMaterial =
-        Loader.loadPDF(pdfBytes).use { document ->
+        loadPdf(pdfBytes).use { document ->
             EmbeddedMaterial(dssCrls(document), dssEntries(document, OCSPS))
         }
 

@@ -24,6 +24,7 @@ import kz.ncanode.dto.ades.AdesSubIndication
 import kz.ncanode.dto.ades.AdesValidationStatus
 import kz.ncanode.dto.certificate.CertificateRevocation
 import kz.ncanode.ades.PadesInspector
+import kz.ncanode.dto.request.PadesExtendRequest
 import kz.ncanode.dto.request.PadesSignBatchRequest
 import kz.ncanode.dto.request.PadesSignRequest
 import kz.ncanode.dto.request.PadesVerifyBatchRequest
@@ -798,6 +799,15 @@ class PadesServiceIntegrationTest(
         signature.verifiedLevel shouldBe AdesLevel.B
         signature.validationStatus shouldBe AdesValidationStatus.INDETERMINATE
         signature.subIndication shouldBe AdesSubIndication.TIMESTAMP_INVALID
+    }
+
+    test("a document that is not a PDF is a client error on verify and extend") {
+        val notPdf = Base64.getEncoder().encodeToString("definitely not a pdf".toByteArray())
+        shouldThrow<ClientException> { padesService.verify(PadesVerifyRequest().apply { pdf = notPdf }) }
+        shouldThrow<ClientException> { padesService.extend(PadesExtendRequest().apply { pdf = notPdf }) }
+        shouldThrow<ClientException> {
+            padesService.sign(request().apply { pdf = notPdf })
+        }
     }
 
     test("signing an already signed PDF adds a revision and keeps both signatures valid") {

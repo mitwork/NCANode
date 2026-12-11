@@ -1,5 +1,6 @@
 package kz.ncanode.wrapper
 
+import kz.ncanode.exception.ClientException
 import kz.ncanode.exception.ServerException
 import org.apache.xml.security.encryption.XMLCipherParameters
 import org.apache.xml.security.exceptions.XMLSecurityException
@@ -30,6 +31,7 @@ class DocumentWrapper(val document: Document) {
      * Создает и добавляет XMLDSIG подпись.
      */
     fun createXmlSignature(certificateWrapper: CertificateWrapper, referenceUri: String?): XMLSignatureWrapper {
+        val uri = resolveReferenceUri(referenceUri)
         val sig = XMLSignatureWrapper(document, certificateWrapper.signAlgorithmId)
         document.documentElement.appendChild(sig.xmlSignature.element)
         val transforms = Transforms(document)
@@ -37,7 +39,7 @@ class DocumentWrapper(val document: Document) {
         try {
             transforms.addTransform(Transforms.TRANSFORM_ENVELOPED_SIGNATURE)
             transforms.addTransform(XMLCipherParameters.N14C_XML_CMMNTS)
-            sig.xmlSignature.addDocument(referenceUri ?: "", transforms, certificateWrapper.hashAlgorithmId)
+            sig.xmlSignature.addDocument(uri, transforms, certificateWrapper.hashAlgorithmId)
             sig.xmlSignature.addKeyInfo(certificateWrapper.x509Certificate)
         } catch (e: XMLSecurityException) {
             log.error("XMLDSig Signature creation error", e)
@@ -45,6 +47,51 @@ class DocumentWrapper(val document: Document) {
         }
 
         return sig
+    }
+
+    /**
+     * Проверяет `referenceUri` подписанта и готовит документ к нему.
+     *
+     * Допустимы две формы: пусто — подписывается весь документ, и `#id` —
+     * элемент, у которого атрибут `Id`, `id` или `ID` равен `id`. Раньше
+     * `referenceUri` уходил в xmlsec как есть, и это было сломано с обеих
+     * сторон:
+     *  - `#id` всегда давал 500 («Cannot resolve element with ID»): без схемы
+     *    парсер не знает, что `Id` — это ID-атрибут, пока его так не пометить;
+     *  - любой другой URI xmlsec разрешал сам — ходил по `http://` (в том числе
+     *    на внутренние адреса, SSRF) и читал `file://` с диска сервера.
+     *
+     * ⚠️ `/xml/verify` принимает только подпись, покрывающую весь документ:
+     * `#id` корневого элемента подходит, `#id` вложенного — нет (частичное
+     * покрытие, см. [XMLSignatureWrapper.coversWholeDocument]).
+     */
+    private fun resolveReferenceUri(referenceUri: String?): String {
+        if (referenceUri.isNullOrEmpty()) return ""
+
+        val id = referenceUri.removePrefix("#")
+        if (id == referenceUri || id.isEmpty() || id.startsWith("xpointer(")) {
+            throw ClientException(
+                "referenceUri must be empty (the whole document) or #id of an element in it, got: $referenceUri",
+            )
+        }
+
+        val matches = idAttributesWithValue(id)
+        when {
+            matches.isEmpty() -> throw ClientException("referenceUri $referenceUri: no element has this Id")
+            matches.size > 1 -> throw ClientException("referenceUri $referenceUri: several elements have this Id")
+        }
+        val (element, attribute) = matches.single()
+        element.setIdAttribute(attribute, true)
+        return referenceUri
+    }
+
+    /** Элементы документа, у которых `Id`, `id` или `ID` равен [id], с именем атрибута. */
+    private fun idAttributesWithValue(id: String): List<Pair<Element, String>> {
+        val nodes = document.getElementsByTagName("*")
+        return (0 until nodes.length).flatMap { index ->
+            val element = nodes.item(index) as Element
+            ID_ATTRIBUTES.filter { element.getAttribute(it) == id }.map { element to it }
+        }
     }
 
     override fun toString(): String = try {
@@ -67,6 +114,9 @@ class DocumentWrapper(val document: Document) {
 
     companion object {
         private val log = LoggerFactory.getLogger(DocumentWrapper::class.java)
+
+        /** Имена атрибутов, которые принимаются за идентификатор элемента в `#id`. */
+        internal val ID_ATTRIBUTES = listOf("Id", "id", "ID")
 
         private fun parse(xmlStr: String): Document {
             try {
@@ -109,8 +159,11 @@ class DocumentWrapper(val document: Document) {
                 log.error("XML parsing error", e)
                 throw ServerException("Cannot read XML", e)
             } catch (e: SAXException) {
-                log.error("XML parsing error", e)
-                throw ServerException("Cannot read XML", e)
+                // Неразборчивый XML пришёл от клиента — это 400, а не наш сбой.
+                // Раньше отдавался 500 с ERROR и стек-трейсом в логе на каждый
+                // такой запрос.
+                log.debug("XML parsing error: {}", e.message)
+                throw ClientException("Cannot parse XML: ${e.message}", e)
             }
         }
     }

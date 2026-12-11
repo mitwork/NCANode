@@ -10,8 +10,10 @@ import kz.ncanode.dto.crl.CrlResult
 import kz.ncanode.dto.crl.CrlStatus
 import kz.ncanode.exception.CrlException
 import kz.ncanode.exception.ServerException
+import kz.ncanode.util.deleteStaleTempFiles
 import kz.ncanode.util.isInternalHost
 import kz.ncanode.util.sha1
+import kz.ncanode.util.writeAtomically
 import kz.ncanode.wrapper.CertificateWrapper
 import org.bouncycastle.asn1.ASN1Integer
 import org.bouncycastle.asn1.ASN1OctetString
@@ -30,10 +32,8 @@ import java.net.URI
 import java.net.URL
 import java.net.http.HttpClient
 import java.net.http.HttpResponse
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
 import java.security.PublicKey
 import java.security.cert.X509CRL
@@ -118,6 +118,15 @@ open class CrlService(
      * загрузки; шкала та же, значения сравнимы напрямую.
      */
     private val onDemandLastUse = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Сериализует уборку on-demand кэша ([enforceOnDemandLimit]). Свой объект,
+     * а не монитор сервиса: тот держит [updateCache] на всё время загрузки
+     * конфиг-CRL (боевой — 20 МБ), и проверка, которой понадобилось убрать
+     * лишнее после загрузки по CRL DP, ждала бы её окончания. Каталоги у
+     * уборки и у [updateCache] разные, сериализовать их незачем.
+     */
+    private val onDemandLock = Any()
 
     /**
      * Возвращает индекс CRL, используя кэш если он включён. При промахе или
@@ -493,7 +502,7 @@ open class CrlService(
             ?: if (selfSigned) cert.publicKey else null
 
         val usable = crls.mapIndexedNotNull { index, crl ->
-            embeddedCrl(crl, "embedded#${'$'}{index + 1}", certIssuer, issuerKey, at, cert.x509Certificate.notAfter)
+            embeddedCrl(crl, "embedded#${index + 1}", certIssuer, issuerKey, at, cert.x509Certificate.notAfter)
         }
         val base = usable.filter { !it.isDelta }.maxWithOrNull(compareBy { it.crlNumber })
             ?: return CrlStatus(
@@ -734,58 +743,68 @@ open class CrlService(
      * Само наложение delta поверх base по RFC 5280 §5.2.4 (сопоставление
      * CRLNumber / BaseCRLNumber, обработка removeFromCRL) выполняется на
      * этапе проверки — см. [verify].
+     *
+     * Блокировка — только монитор этого сервиса (полный и разностный списки
+     * одного сервиса обновляются по очереди). Общий монитор `directoryService`
+     * здесь больше не берётся: каталоги у сервисов свои, а с ним получалась
+     * взаимоблокировка. `CaService.updateCache` держал `directoryService` и
+     * через `caCrlService.verify` → загрузку по CRL DP шёл за монитором
+     * CA-CRL сервиса, а плановое обновление CA-CRL держало свой монитор и
+     * ждало `directoryService`. Пул планировщика — 10 потоков, и оба
+     * обновления срабатывают по расписанию одновременно (TTL 1440 и 720).
      */
     @Synchronized
     open fun updateCache(force: Boolean, crlConfiguration: CrlConfiguration, cacheDirectory: String) {
-        synchronized(directoryService) {
-            val ttl = crlConfiguration.ttl ?: 0
-            if (!crlConfiguration.isEnabled || ttl <= 0) return
+        val ttl = crlConfiguration.ttl ?: 0
+        if (!crlConfiguration.isEnabled || ttl <= 0) return
 
-            log.info("Updating CRL cache for '{}'...", cacheDirectory)
-            val currentTime = System.currentTimeMillis()
-            val ttlMillis = ttl.toLong() * 60_000L
+        log.info("Updating CRL cache for '{}'...", cacheDirectory)
+        val currentTime = System.currentTimeMillis()
+        val ttlMillis = ttl.toLong() * 60_000L
 
-            var updatedCount = 0
+        var updatedCount = 0
 
-            for ((key, url) in crlConfiguration.urlList) {
-                val crlFile = File(
-                    requireNotNull(directoryService.getCachePathFor(cacheDirectory)),
-                    key + CRL_FILE_EXTENSION,
-                )
+        // Хвосты загрузок, прерванных аварийным завершением процесса.
+        directoryService.getCachePathFor(cacheDirectory)?.let { deleteStaleTempFiles(it, STALE_TEMP_FILE_AGE_MS) }
 
-                val stale = !crlFile.exists()
-                    || !crlFile.isFile
-                    || !crlFile.canRead()
-                    || (currentTime - crlFile.lastModified()) > ttlMillis
-
-                if (!force && !stale) {
-                    log.debug("CRL file {} is fresh, keeping", crlFile.name)
-                    continue
-                }
-
-                downloadCrlWithRetries(cacheDirectory, url, crlConfiguration.retries)
-                updatedCount++
-            }
-
-            // Удаляем orphan-файлы: записи прошлых конфигов, которых больше нет
-            // в списке URL'ов.
-            directoryService.deleteOrphans(cacheDirectory, CRL_FILE_EXTENSION, crlConfiguration.urlList.keys, "CRL")
-            // Файл-спутник живёт рядом с CRL и должен уходить вместе с ним.
-            directoryService.deleteOrphans(
-                cacheDirectory, CrlIndex.INDEX_EXTENSION, crlConfiguration.urlList.keys, "CRL index",
+        for ((key, url) in crlConfiguration.urlList) {
+            val crlFile = File(
+                requireNotNull(directoryService.getCachePathFor(cacheDirectory)),
+                key + CRL_FILE_EXTENSION,
             )
 
-            if (updatedCount == 0) {
-                log.info("Nothing to update in CRL cache for '{}'", cacheDirectory)
-            } else {
-                log.info("{} files updated in CRL cache for '{}'", updatedCount, cacheDirectory)
+            val stale = !crlFile.exists()
+                || !crlFile.isFile
+                || !crlFile.canRead()
+                || (currentTime - crlFile.lastModified()) > ttlMillis
+
+            if (!force && !stale) {
+                log.debug("CRL file {} is fresh, keeping", crlFile.name)
+                continue
             }
 
-            // Периодическая уборка on-demand кэша. Без неё уже разросшийся
-            // кэш ужался бы только при следующей загрузке по CRL DP — на
-            // инстансе, который их больше не получает, никогда.
-            enforceOnDemandLimit()
+            downloadCrlWithRetries(cacheDirectory, url, crlConfiguration.retries)
+            updatedCount++
         }
+
+        // Удаляем orphan-файлы: записи прошлых конфигов, которых больше нет
+        // в списке URL'ов.
+        directoryService.deleteOrphans(cacheDirectory, CRL_FILE_EXTENSION, crlConfiguration.urlList.keys, "CRL")
+        // Файл-спутник живёт рядом с CRL и должен уходить вместе с ним.
+        directoryService.deleteOrphans(
+            cacheDirectory, CrlIndex.INDEX_EXTENSION, crlConfiguration.urlList.keys, "CRL index",
+        )
+
+        if (updatedCount == 0) {
+            log.info("Nothing to update in CRL cache for '{}'", cacheDirectory)
+        } else {
+            log.info("{} files updated in CRL cache for '{}'", updatedCount, cacheDirectory)
+        }
+
+        // Периодическая уборка on-demand кэша. Без неё уже разросшийся
+        // кэш ужался бы только при следующей загрузке по CRL DP — на
+        // инстансе, который их больше не получает, никогда.
+        enforceOnDemandLimit()
     }
 
     /**
@@ -879,11 +898,16 @@ open class CrlService(
      * Так первыми уходят CRL, скачанные по CRL DP из чужих сертификатов и
      * никому не пригодившиеся.
      *
-     * Публичный и синхронизированный: вызывается после загрузок, сериализуется
-     * с [updateCache], чтобы не удалять файл, который прямо сейчас пишется.
+     * Публичный: вызывается после загрузок по CRL DP и из [updateCache].
+     * Сериализуется собственным [onDemandLock], а не монитором сервиса — см.
+     * там же. Файл, который пишется прямо сейчас, уборка задеть не может:
+     * пишется он под временным именем и на место встаёт атомарно.
      */
-    @Synchronized
-    open fun enforceOnDemandLimit() {
+    open fun enforceOnDemandLimit(): Unit = synchronized(onDemandLock) {
+        for (dirName in listOf(cacheOnDemandDir(), cacheOnDemandDeltaDir())) {
+            directoryService.getCachePathFor(dirName)?.let { deleteStaleTempFiles(it, STALE_TEMP_FILE_AGE_MS) }
+        }
+
         val limit = crlConfiguration.onDemandMaxEntries
         if (limit <= 0) return
 
@@ -1048,10 +1072,13 @@ open class CrlService(
         // Качаем во временный файл и атомарно подменяем. Если запрос упал
         // или провайдер вернул ошибку — старый CRL на диске остаётся целым,
         // и проверки revocation продолжают работать на нём до следующего цикла.
-        val tmpPath = path.resolveSibling(path.fileName.toString() + ".tmp")
         val maxBytes = maxDownloadBytes()
         try {
             val request = httpClientConfiguration.requestBuilder(URI(url))
+                // Свой бюджет времени, а не общий `requestTimeout`: тот считает
+                // весь обмен целиком, и 20-МБ список на медленном канале в 30 с
+                // не укладывался — а неудача означает прежний список на весь TTL.
+                .timeout(downloadTimeout())
                 .GET()
                 .build()
             // ofInputStream, а не ofFile: тело копируем сами, чтобы оборвать
@@ -1077,16 +1104,9 @@ open class CrlService(
                     )
                 }
 
-                Files.newOutputStream(tmpPath).use { output -> copyLimited(body, output, maxBytes, url) }
-            }
-
-            try {
-                Files.move(
-                    tmpPath, path,
-                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (e: AtomicMoveNotSupportedException) {
-                Files.move(tmpPath, path, StandardCopyOption.REPLACE_EXISTING)
+                writeAtomically(path) { tmpPath ->
+                    Files.newOutputStream(tmpPath).use { output -> copyLimited(body, output, maxBytes, url) }
+                }
             }
 
             return path.toFile()
@@ -1095,14 +1115,16 @@ open class CrlService(
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw CrlException("Interrupted while downloading: $url", e)
-        } finally {
-            // На случай если rename не успел выполниться — чистим хвост.
-            try {
-                Files.deleteIfExists(tmpPath)
-            } catch (e: IOException) {
-                // best-effort: оставить файл лучше, чем падать в finally
-            }
         }
+    }
+
+    /**
+     * Бюджет времени на загрузку одного CRL (см. [CrlConfiguration.downloadTimeout]).
+     * Ноль или меньше — общий `requestTimeout` HTTP-клиента, как раньше.
+     */
+    private fun downloadTimeout(): Duration {
+        val seconds = crlConfiguration.downloadTimeout
+        return if (seconds > 0) Duration.ofSeconds(seconds.toLong()) else httpClientConfiguration.requestTimeoutDuration
     }
 
     private fun getCrlCacheFilePathFor(cacheDirName: String, fileName: String): File =
@@ -1136,6 +1158,13 @@ open class CrlService(
     }
 
     companion object {
+        /**
+         * Возраст, после которого временный файл загрузки считается брошенным.
+         * С запасом к бюджету загрузки по умолчанию (300 с), чтобы не удалить
+         * файл, который прямо сейчас пишет другой поток.
+         */
+        private const val STALE_TEMP_FILE_AGE_MS = 60L * 60L * 1000L
+
         /** База паузы между попытками: 1-я — 1 с, 2-я — 2 с. */
         private const val RETRY_BACKOFF_MS = 1000L
 

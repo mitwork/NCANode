@@ -1,6 +1,7 @@
 package kz.ncanode.service
 
 import jakarta.xml.soap.MessageFactory
+import jakarta.xml.soap.SOAPException
 import kz.ncanode.dto.certificate.CertificateInfo
 import kz.ncanode.dto.request.WsseSignBatchRequest
 import kz.ncanode.dto.request.WsseSignRequest
@@ -111,6 +112,9 @@ class WsseService(
             throw e
         } catch (e: KeyException) {
             throw ClientException(e.message, e)
+        } catch (e: SOAPException) {
+            // Разборчивый XML, но не SOAP-конверт: ошибка во входных данных.
+            throw ClientException("Not a SOAP envelope: ${e.message}", e)
         } catch (e: Exception) {
             throw ServerException(e.message, e)
         }
@@ -224,6 +228,12 @@ class WsseService(
                 valid = valid,
                 signers = certs.map { it.toCertificateInfo(currentDate, checkOcsp, checkCrl) },
             )
+        } catch (e: ApplicationException) {
+            // Неразборчивый XML (400 из DocumentWrapper) раньше заворачивался
+            // сюда же и становился 500.
+            throw e
+        } catch (e: SOAPException) {
+            throw ClientException("Not a SOAP envelope: ${e.message}", e)
         } catch (e: Exception) {
             throw ServerException(e.message, e)
         }

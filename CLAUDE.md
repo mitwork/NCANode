@@ -17,8 +17,9 @@
 - **Параллельная ветка:** `improvements` — Java версия с теми же
   improvements'ами (CRL cache, OCSP parallel, CAdES-T fixes, request log,
   health indicator). Сохранена для возможности PR'а в upstream
-  malikzh/NCANode. v4 в upstream не пойдёт (другой язык).
-- **Состояние v4:** functional + 528 тестов (+22 эталона NCALayer, когда
+  ncanode-kz/NCANode (бывший malikzh/NCANode). v4 в upstream не пойдёт
+  (другой язык).
+- **Состояние v4:** functional + 547 тестов (+22 эталона NCALayer, когда
   боевая PKI отвечает) / **90% coverage**.
   CI/CD обновлён под Java 25 + actions из demo-pki-center.
   Batch endpoints (issue #212) реализованы для всех сервисов.
@@ -220,7 +221,7 @@ NCA SDK 2.0 test pack, заменить p12 в `p12/`, сверить новый
 ⚠️ Статус ключа сверять с OCSP, а не по имени файла в SDK: НУЦ перевыпускает
 ключи, и в папках `valid` SDK лежат уже отозванные (quirk #48).
 
-528 тестов (+22 эталона NCALayer, когда боевая PKI отвечает) /
+547 тестов (+22 эталона NCALayer, когда боевая PKI отвечает) /
 **90% line coverage**.
 
 ## test.pki.gov.kz — официальная тестовая PKI
@@ -247,7 +248,7 @@ http://test.pki.gov.kz/tsp/
 
 ```bash
 ./gradlew bootJar                # сборка
-./gradlew test                   # 528 тестов + JaCoCo report
+./gradlew test                   # 547 тестов + JaCoCo report
 ./gradlew test jacocoTestReport  # явно
 
 java -jar build/libs/NCANode-4.0.0-SNAPSHOT.jar  # запуск приложения
@@ -1387,6 +1388,55 @@ in a document»: PDFBox допускает одну подпись на сохр
 инкрементная ревизия, как в `PadesService`. Нашлось при разборе апстрима (там
 это починили в 66387aa).
 
+### 50. Бэкпорт из апстрима 3.4.1–3.5.1: что нашлось у нас
+Апстрим переехал в `ncanode-kz/NCANode`. Его свежие релизы разобраны на
+предмет багов, которые есть и у нас; каждый подтверждён у нас тестом,
+падающим на коде до правки. Что исправлено:
+
+- **Взаимоблокировка CA/CRL.** `CaService.updateCache` держал монитор
+  `directoryService` и через `caCrlService.verify` → загрузку по CRL DP →
+  `enforceOnDemandLimit` шёл за монитором CA-CRL сервиса. Плановое
+  `caCrlService.updateCache` брало те же мониторы в обратном порядке. Пул
+  планировщика — 10 потоков, TTL 1440 и 720 мин: оба обновления срабатывают
+  одновременно раз в сутки. Теперь `directoryService` как монитор не берёт
+  никто (каталоги у сервисов свои), уборка on-demand кэша — под своим
+  `onDemandLock`, а не под монитором сервиса (иначе проверка ждала бы 20-МБ
+  плановую загрузку).
+- **Временные файлы — уникальные** (`util/AtomicFiles.writeAtomically`):
+  при фиксированном `<имя>.tmp` две одновременные загрузки одного CRL по CRL DP
+  писали в один файл вперемешку, и на место вставал испорченный список — а
+  свежий по mtime, то есть до конца TTL. То же для индекса CRL и для
+  сертификатов CA (их `download` писал прямо в итоговый файл). Хвосты
+  аварийных завершений старше часа подбираются при обновлениях.
+- **`NCANODE_CRL_DOWNLOAD_TIMEOUT`** (300 с): общий `requestTimeout` (30 с)
+  считает весь обмен, а 20-МБ СОС на медленном канале в него не укладывался.
+  У апстрима другой клиент (Apache, таймаут между пакетами) — там этой
+  проблемы нет, у нас JDK-клиент с бюджетом на весь запрос (quirk #23).
+- **JWT: объекты и массивы в claims** уходили в токен строкой Kotlin
+  `toString()` (`"{roles=[a]}"`). Теперь `withClaim(Map/List)`; непредставимое
+  вложенное значение (целое больше Long) — 400.
+- ⚠️ **`referenceUri` в `/xml/sign` — SSRF.** Значение шло в xmlsec как есть:
+  `#id` всегда давал 500 (ID-атрибут не помечен), а `http://127.0.0.1:…`
+  xmlsec разрешал сам — ходил по сети (проверено: «Connection refused» от
+  внутреннего адреса) и читал `file://`. Теперь только пусто или `#id` ровно
+  одного элемента (`Id`/`id`/`ID`), остальное — 400. `/xml/verify` принимает
+  `#id` корня как подпись над всем документом; `#id` вложенного элемента —
+  по-прежнему частичное покрытие и `valid: false`.
+- **Неразборчивый вход — 400, а не 500**: XML (`DocumentWrapper`), не-SOAP в
+  `/wsse/*` (`SOAPException`), не PDF или не base64 в `/pdf/*` и `/pades/*`
+  (`util/PdfUtil.loadPdf`). В `WsseService.verify` и `PdfService.verify` общий
+  catch заворачивал собственный 400 в 500.
+- `${'$'}{…}` в двух строках давал текст шаблона буквально: имя вшитого CRL
+  в ответе было `embedded#${'$'}{index + 1}`.
+- Swagger на Pages: `swagger-ui-action` без `version` брал swagger-ui 3,
+  который не рендерит OpenAPI 3.1.
+
+Не перенесено (и почему): health-индикатор CA — функциональность, а не баг;
+разбор полного CRL в `X509CRL` при встраивании материала LT (память) —
+отдельная задача; совместимость запросов с клиентами апстрима 3.5
+(`cadesLevel`/`xadesLevel`/`padesLevel`, `/cms/extend`, `/pdf/extend`,
+`/jws/sign/add`) — отдельный PR.
+
 ## Что не покрыто тестами (≈441 line)
 
 | Пакет | % | Что осталось |
@@ -1447,7 +1497,7 @@ OCSP/CRL/TSP HTTP-bootstrap fixtures (заранее сохранённые `.bi
 ### C. Merge стратегия
 
 - `improvements` ветка: continue Java fixes, можно PR в upstream
-  malikzh/NCANode
+  ncanode-kz/NCANode
 - `v4` ветка: своя жизнь. Когда созреет — стать основной в mitwork/NCANode.
 - master не трогаем (он upstream-tracking).
 
@@ -1484,7 +1534,8 @@ OCSP/CRL/TSP HTTP-bootstrap fixtures (заранее сохранённые `.bi
 
 ## Полезные ссылки
 
-- Upstream: https://github.com/malikzh/NCANode
+- Upstream: https://github.com/ncanode-kz/NCANode (переехал из
+  malikzh/NCANode; релизы 3.4.1, 3.5.0, 3.5.1 разобраны — quirk #50)
 - Forked: https://github.com/mitwork/NCANode (это репо)
 - Demo PKI center (sister project): `/Users/zhek/IdeaProjects/demo-pki-center/`
 - NCA SDK 2.0 test pack: `/Users/zhek/Downloads/SDK 2.0/Keys and Certs/`

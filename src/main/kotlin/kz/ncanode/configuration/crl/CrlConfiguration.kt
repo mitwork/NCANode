@@ -43,6 +43,15 @@ interface CrlConfiguration {
      */
     val retries: Int
 
+    /**
+     * Бюджет времени на загрузку одного CRL, в секундах — на весь обмен, от
+     * запроса до последнего байта. Отдельный от общего `requestTimeout`
+     * HTTP-клиента (30 с): тот рассчитан на OCSP и TSP, где ответ — единицы
+     * килобайт, а боевой СОС НУЦ весит ~20 МБ и на медленном канале в 30 с не
+     * укладывается. Ноль или меньше — общий `requestTimeout`.
+     */
+    val downloadTimeout: Int
+
     val ttl: Int?
     val url: String?
     val urlList: Map<String, URL>

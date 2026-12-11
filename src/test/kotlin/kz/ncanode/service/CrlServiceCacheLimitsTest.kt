@@ -1,6 +1,7 @@
 package kz.ncanode.service
 
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -18,8 +19,14 @@ import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpHeaders
+import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.time.Duration
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Ограничители дискового кэша CRL: потолок размера загрузки и вытеснение
@@ -67,6 +74,8 @@ class CrlServiceCacheLimitsTest : FunSpec({
         sizeLimitMb: Int = 64,
         onDemandLimit: Int = 64,
         crlTtl: Int? = null,
+        downloadTimeoutSeconds: Int = 0,
+        directoryService: DirectoryService? = null,
     ): CrlService {
         val systemConfiguration = SystemConfiguration().apply { this.cacheDir = cacheDir.absolutePath }
         val crlConfiguration = mockk<CrlConfiguration>(relaxed = true).apply {
@@ -74,13 +83,14 @@ class CrlServiceCacheLimitsTest : FunSpec({
             every { isCacheEnabled } returns false
             every { isStrict } returns false
             every { maxSizeMb } returns sizeLimitMb
+            every { downloadTimeout } returns downloadTimeoutSeconds
             every { onDemandMaxEntries } returns onDemandLimit
             every { ttl } returns crlTtl
             every { urlList } returns emptyMap()
             every { delta } returns null
         }
         return CrlService(
-            directoryService = DirectoryService(systemConfiguration),
+            directoryService = directoryService ?: DirectoryService(systemConfiguration),
             crlConfiguration = crlConfiguration,
             client = client,
             httpClientConfiguration = HttpClientConfiguration(),
@@ -123,7 +133,7 @@ class CrlServiceCacheLimitsTest : FunSpec({
         val stored = downloadedFile(cacheDir, url)
         // Ни целевого файла, ни временного: за потолок на диск не попадает ничего.
         stored.exists() shouldBe false
-        File(stored.parentFile, stored.name + ".tmp").exists() shouldBe false
+        stored.parentFile.listFiles().orEmpty().filter { it.name.endsWith(".tmp") }.shouldBeEmpty()
     }
 
     test("refuses an oversized Content-Length without reading the body") {
@@ -246,6 +256,112 @@ class CrlServiceCacheLimitsTest : FunSpec({
         oldestFull.exists() shouldBe false
         newerFull.isFile shouldBe true
         delta.isFile shouldBe true
+    }
+
+    // ---- бюджет времени на загрузку ----
+
+    fun capturingClient(requests: MutableList<HttpRequest>): HttpClient =
+        mockk<HttpClient>(relaxed = true).apply {
+            every { send(capture(requests), any<HttpResponse.BodyHandler<InputStream>>()) } returns
+                response(ByteArrayInputStream(TestResources.loadBytes("crl/nca_gost2022_test-2025-04.crl")))
+        }
+
+    test("a CRL download gets its own time budget, not the shared request timeout") {
+        // Общий requestTimeout (30 с) считает весь обмен целиком: 20-МБ список
+        // на медленном канале в него не укладывался.
+        val requests = mutableListOf<HttpRequest>()
+        service(tempCacheDir("timeout"), client = capturingClient(requests), downloadTimeoutSeconds = 300)
+            .downloadCrl(onDemandDir, URI("http://crl.example.kz/big.crl").toURL())
+
+        requests.single().timeout().get() shouldBe Duration.ofSeconds(300)
+    }
+
+    test("without a CRL download budget the shared request timeout applies") {
+        val requests = mutableListOf<HttpRequest>()
+        service(tempCacheDir("timeout-default"), client = capturingClient(requests), downloadTimeoutSeconds = 0)
+            .downloadCrl(onDemandDir, URI("http://crl.example.kz/big.crl").toURL())
+
+        requests.single().timeout().get() shouldBe HttpClientConfiguration().requestTimeoutDuration
+    }
+
+    // ---- блокировки и временные файлы ----
+
+    /** Держит монитор [lock] в отдельном потоке, пока не отработает [block]. */
+    fun <T> whileAnotherThreadHolds(lock: Any, block: () -> T): T {
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val holder = Thread {
+            synchronized(lock) {
+                held.countDown()
+                release.await()
+            }
+        }.apply { isDaemon = true; start() }
+        held.await()
+        try {
+            val result = Executors.newSingleThreadExecutor().let { executor ->
+                try {
+                    executor.submit(Callable { block() }).get(10, TimeUnit.SECONDS)
+                } finally {
+                    executor.shutdownNow()
+                }
+            }
+            return result
+        } finally {
+            release.countDown()
+            holder.join()
+        }
+    }
+
+    test("a CRL cache update does not take the shared directory monitor") {
+        // Его держал CaService.updateCache, пока через caCrlService.verify шёл
+        // за монитором CA-CRL сервиса, а плановое обновление CA-CRL держало
+        // свой монитор и ждало этот — взаимоблокировка. Прежний код здесь
+        // ждал бы до таймаута.
+        val cacheDir = tempCacheDir("no-directory-lock")
+        val directoryService = DirectoryService(SystemConfiguration().apply { this.cacheDir = cacheDir.absolutePath })
+        val crlService = service(cacheDir, crlTtl = 60, directoryService = directoryService)
+        val configuration = mockk<CrlConfiguration>(relaxed = true).apply {
+            every { isEnabled } returns true
+            every { ttl } returns 60
+            every { urlList } returns emptyMap()
+        }
+
+        whileAnotherThreadHolds(directoryService) {
+            crlService.updateCache(true, configuration, "crl/$serviceType/full")
+        }
+    }
+
+    test("on-demand eviction does not wait for a running cache update") {
+        // Плановое обновление держит монитор сервиса на всё время загрузки
+        // конфиг-CRL (боевой — 20 МБ). Проверка, которой после загрузки по CRL
+        // DP понадобилось убрать лишнее, ждала бы его окончания.
+        val cacheDir = tempCacheDir("eviction-lock")
+        val now = System.currentTimeMillis()
+        val oldest = putOnDemand(cacheDir, "a.crl", "filler".toByteArray(), now - 60_000)
+        putOnDemand(cacheDir, "b.crl", "filler".toByteArray(), now)
+        val crlService = service(cacheDir, onDemandLimit = 1)
+
+        whileAnotherThreadHolds(crlService) { crlService.enforceOnDemandLimit() }
+
+        oldest.exists() shouldBe false
+    }
+
+    test("stale temporary files are cleaned up, fresh ones are left to their writer") {
+        // Временные имена теперь уникальны и следующей загрузкой не
+        // перезаписываются: хвост аварийного завершения нужно подбирать.
+        val cacheDir = tempCacheDir("stale-temp")
+        val directory = File(cacheDir, onDemandDir).apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        val stale = File(directory, "x.crl.123.tmp").apply {
+            writeBytes(byteArrayOf(1))
+            setLastModified(now - 2 * 60 * 60 * 1000)
+        }
+        val fresh = File(directory, "y.crl.456.tmp").apply { writeBytes(byteArrayOf(1)) }
+
+        service(cacheDir).enforceOnDemandLimit()
+
+        stale.exists() shouldBe false
+        fresh.isFile shouldBe true
     }
 
     test("leaves the on-demand cache alone when the limit is not positive") {

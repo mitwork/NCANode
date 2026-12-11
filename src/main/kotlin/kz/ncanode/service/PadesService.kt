@@ -31,12 +31,13 @@ import kz.ncanode.exception.ApplicationException
 import kz.ncanode.exception.ClientException
 import kz.ncanode.exception.NoSignaturesFoundException
 import kz.ncanode.exception.ServerException
+import kz.ncanode.util.decodePdfBase64
 import kz.ncanode.util.getDigestAlgorithmOidBYSignAlgorithmOid
 import kz.ncanode.util.getTspHashAlgorithmByOid
+import kz.ncanode.util.loadPdf
 import kz.ncanode.util.mapPartial
 import kz.ncanode.wrapper.KalkanWrapper
 import kz.ncanode.wrapper.KeyStoreWrapper
-import org.apache.pdfbox.Loader
 import org.apache.pdfbox.cos.COSName
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.interactive.digitalsignature.PDSignature
@@ -81,7 +82,7 @@ class PadesService(
 
     fun sign(request: PadesSignRequest): PadesResponse {
         return try {
-            var pdf = decodePdf(request.pdf)
+            var pdf = decodePdfBase64(request.pdf)
             val signerCertificates = mutableListOf<X509Certificate>()
             for (signer in request.signers) {
                 val keyStore = kalkanWrapper.read(
@@ -122,7 +123,7 @@ class PadesService(
         }
 
         return try {
-            var pdf = decodePdf(request.pdf)
+            var pdf = decodePdfBase64(request.pdf)
             val facts = PadesInspector.inspect(pdf, kalkanWrapper.kalkanProvider)
             val signatures = facts.filter { !it.documentTimestamp }
             if (signatures.isEmpty()) {
@@ -159,7 +160,7 @@ class PadesService(
 
     /** Сертификаты подписантов документа — из CMS каждой подписи. */
     private fun signerCertificatesOf(pdf: ByteArray): List<X509Certificate> =
-        Loader.loadPDF(pdf).use { document ->
+        loadPdf(pdf).use { document ->
             document.signatureDictionaries
                 .filter { "DocTimeStamp" != it.cosObject.getNameAsString(COSName.TYPE) }
                 .flatMap { dictionary ->
@@ -187,7 +188,7 @@ class PadesService(
      * Проверяются они отдельно — как токены RFC 3161 над покрытыми байтами.
      */
     fun verify(request: PadesVerifyRequest): PadesVerificationResponse {
-        val pdfBytes = decodePdf(request.pdf)
+        val pdfBytes = decodePdfBase64(request.pdf)
 
         val facts = try {
             PadesInspector.inspect(pdfBytes, kalkanWrapper.kalkanProvider)
@@ -398,7 +399,7 @@ class PadesService(
             ocspResponses.addAll(data.ocspResponses)
         }
 
-        return Loader.loadPDF(pdf).use { document ->
+        return loadPdf(pdf).use { document ->
             PdfDocumentSecurityStore.add(document, certificates.distinct(), crls, ocspResponses)
             val output = ByteArrayOutputStream()
             document.saveIncremental(output)
@@ -421,7 +422,7 @@ class PadesService(
         val policyId = (tsaPolicy ?: TsaPolicy.TSA_GOST2015_POLICY).policyId
         val digestOid = getTspHashAlgorithmByOid(certificate.sigAlgOID)
 
-        Loader.loadPDF(pdf).use { document ->
+        loadPdf(pdf).use { document ->
             val timestamp = PDSignature().apply {
                 setType(COSName.getPDFName("DocTimeStamp"))
                 setFilter(PDSignature.FILTER_ADOBE_PPKLITE)
@@ -448,7 +449,7 @@ class PadesService(
         level: AdesLevel,
         tsaPolicy: TsaPolicy?,
     ): ByteArray {
-        Loader.loadPDF(pdf).use { document ->
+        loadPdf(pdf).use { document ->
             val signature = PDSignature().apply {
                 setFilter(PDSignature.FILTER_ADOBE_PPKLITE)
                 // Правильный SubFilter для PAdES: CMS лежит отдельно от документа.
@@ -562,12 +563,6 @@ class PadesService(
         return chain.ifEmpty { listOf(keyStore.certificate.x509Certificate) }
     }
 
-
-    private fun decodePdf(pdf: String): ByteArray = try {
-        Base64.getDecoder().decode(pdf)
-    } catch (e: IllegalArgumentException) {
-        throw ClientException("PDF is not valid base64")
-    }
 
     /**
      * Мост между PDFBox и нашей сборкой CMS. PDFBox требует

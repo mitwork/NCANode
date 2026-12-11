@@ -23,13 +23,14 @@ import kz.ncanode.exception.ApplicationException
 import kz.ncanode.exception.ClientException
 import kz.ncanode.exception.NoSignaturesFoundException
 import kz.ncanode.exception.ServerException
+import kz.ncanode.util.decodePdfBase64
 import kz.ncanode.util.getDigestAlgorithmOidBYSignAlgorithmOid
+import kz.ncanode.util.loadPdf
 import kz.ncanode.util.mapPartial
 import kz.ncanode.util.warnIfRevocationDisabled
 import kz.ncanode.wrapper.CertificateWrapper
 import kz.ncanode.wrapper.KalkanWrapper
 import kz.ncanode.wrapper.KeyStoreWrapper
-import org.apache.pdfbox.Loader
 import org.apache.pdfbox.cos.COSName
 import org.apache.pdfbox.pdmodel.interactive.digitalsignature.PDSignature
 import org.apache.pdfbox.pdmodel.interactive.digitalsignature.SignatureInterface
@@ -73,7 +74,7 @@ class PdfService(
         // added in a document»), поэтому у каждого подписанта своя инкрементная
         // ревизия поверх предыдущей — как в PadesService и как доподписывают
         // другие клиенты. Каждая следующая подпись покрывает предыдущие.
-        var pdfBytes = Base64.getDecoder().decode(pdfSignRequest.pdf)
+        var pdfBytes = decodePdfBase64(pdfSignRequest.pdf)
         pdfSignRequest.signers.zip(keyStores).forEach { (pdfSigner, keyStoreWrapper) ->
             pdfBytes = signRevision(pdfBytes, pdfSigner, keyStoreWrapper, pdfSignRequest)
         }
@@ -93,7 +94,7 @@ class PdfService(
         pdfSigner: PdfSignRequest.PdfSigner,
         keyStoreWrapper: KeyStoreWrapper,
         request: PdfSignRequest,
-    ): ByteArray = Loader.loadPDF(pdf).use { document ->
+    ): ByteArray = loadPdf(pdf).use { document ->
         val signature = PDSignature().apply {
             setFilter(PDSignature.FILTER_ADOBE_PPKLITE)
             setSubFilter(PDSignature.SUBFILTER_ETSI_CADES_DETACHED) // ETSI CADES
@@ -167,9 +168,9 @@ class PdfService(
             pdfVerifyRequest.checkCrl,
         )
         try {
-            val pdfBytes = Base64.getDecoder().decode(pdfVerifyRequest.pdf)
+            val pdfBytes = decodePdfBase64(pdfVerifyRequest.pdf)
 
-            Loader.loadPDF(pdfBytes).use { document ->
+            loadPdf(pdfBytes).use { document ->
                 val signatures = document.signatureDictionaries
                 if (signatures.isEmpty()) {
                     throw NoSignaturesFoundException("PDF document contains no digital signatures")
@@ -213,7 +214,8 @@ class PdfService(
                     signers = signerInfos,
                 )
             }
-        } catch (e: NoSignaturesFoundException) {
+        } catch (e: ApplicationException) {
+            // Нет подписей (404) и неразборчивый документ (400) — не наш сбой.
             throw e
         } catch (e: Exception) {
             throw ServerException("Error verifying PDF: ${e.message}", e)
