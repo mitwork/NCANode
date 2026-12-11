@@ -196,6 +196,7 @@ class JwtServiceIntegrationTest(
             "флаг" to true,
             "пусто" to null,
             "список" to listOf(1, 2, 3),
+            "объект" to linkedMapOf("роль" to "admin", "уровень" to 2, "права" to listOf("read", "write")),
         )
 
         val encoded = jwtService.encode(encodeRequest("individual_valid.p12", claims)).jwt.shouldNotBeNull()
@@ -211,10 +212,26 @@ class JwtServiceIntegrationTest(
         payload["строка"] shouldBe "значение"
         payload["целое"] shouldBe 42
         payload["флаг"] shouldBe true
-        // Неизвестный тип кладётся строкой — это лучше, чем потерять claim.
-        payload["список"].shouldNotBeNull()
+        // Объекты и массивы раньше уходили в токен строкой `toString()`:
+        // "[1, 2, 3]" и "{роль=admin, ...}".
+        payload["список"] shouldBe listOf(1, 2, 3)
+        payload["объект"] shouldBe mapOf("роль" to "admin", "уровень" to 2, "права" to listOf("read", "write"))
         // null-claim не попадает в токен вовсе: пустое значение нечего подписывать.
         payload.containsKey("пусто") shouldBe false
+    }
+
+    test("a nested claim value java-jwt cannot represent is a client error, not 500") {
+        // Целое больше Long Jackson отдаёт как BigInteger. На верхнем уровне
+        // оно по-прежнему кладётся строкой, а внутри объекта java-jwt его
+        // отвергает — значение пришло от клиента, значит 400.
+        shouldThrow<ClientException> {
+            jwtService.encode(
+                encodeRequest(
+                    "individual_valid.p12",
+                    mapOf("объект" to mapOf("большое" to java.math.BigInteger("123456789012345678901234567890"))),
+                ),
+            )
+        }
     }
 
     test("an unsupported algorithm name is a client error") {

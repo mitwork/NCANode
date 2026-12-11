@@ -81,6 +81,11 @@ class JwtService(
             // ES256 отсеивается только на самой подписи. Спросил клиент —
             // ошибка клиента, 400.
             throw ClientException(e.message, e)
+        } catch (e: IllegalArgumentException) {
+            // Так java-jwt отвергает значение claim'а, которое не умеет
+            // положить в токен (например, целое больше Long внутри объекта).
+            // Пришло оно из запроса — значит, 400.
+            throw ClientException(e.message, e)
         } catch (e: Exception) {
             throw ServerException(e.message, e)
         }
@@ -168,6 +173,15 @@ class JwtService(
         }
     }
 
+    /**
+     * Кладёт claim в токен с сохранением JSON-типа.
+     *
+     * Объекты и массивы раньше уходили в ветку `else` и превращались в
+     * `toString()` Kotlin'а: `{"roles":["a"]}` попадал в токен строкой
+     * `"{roles=[a]}"`, и потребитель получал не тот тип. Вложенные значения
+     * java-jwt проверяет сам и непредставимое отвергает
+     * `IllegalArgumentException` (→ 400 в [encode]).
+     */
     private fun addClaim(builder: JWTCreator.Builder, key: String, value: Any?) {
         when (value) {
             is String -> builder.withClaim(key, value)
@@ -175,7 +189,13 @@ class JwtService(
             is Long -> builder.withClaim(key, value)
             is Double -> builder.withClaim(key, value)
             is Boolean -> builder.withClaim(key, value)
+            is Map<*, *> -> {
+                @Suppress("UNCHECKED_CAST")
+                builder.withClaim(key, value as Map<String, *>)
+            }
+            is List<*> -> builder.withClaim(key, value)
             null -> Unit
+            // Остаётся только целое больше Long: прежнее поведение (строкой).
             else -> builder.withClaim(key, value.toString())
         }
     }
