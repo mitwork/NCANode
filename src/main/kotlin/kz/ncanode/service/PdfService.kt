@@ -1,6 +1,7 @@
 package kz.ncanode.service
 
 import kz.gov.pki.kalkan.jce.provider.KalkanProvider
+import kz.gov.pki.kalkan.jce.provider.cms.CMSException
 import kz.gov.pki.kalkan.jce.provider.cms.CMSProcessableByteArray
 import kz.gov.pki.kalkan.jce.provider.cms.CMSSignedData
 import kz.gov.pki.kalkan.jce.provider.cms.CMSSignedDataGenerator
@@ -55,38 +56,28 @@ class PdfService(
      * Signs a PDF document with digital signature.
      */
     fun sign(pdfSignRequest: PdfSignRequest): PdfSignResponse = try {
-        val pdfBytes = Base64.getDecoder().decode(pdfSignRequest.pdf)
-
-        Loader.loadPDF(pdfBytes).use { document ->
-            for (pdfSigner in pdfSignRequest.signers) {
-                // Валидация (@NotNull @Valid) отсекает null раньше, но тип
-                // nullable — оставляем защитный null-check как 400, не как NPE.
-                val signerRequest = pdfSigner.signer
-                    ?: throw ClientException("signer must be specified")
-                val keyStoreWrapper = kalkanWrapper.read(listOf(signerRequest))[0]
+        // Ключи читаем все заранее: плохой пароль у второго подписанта должен
+        // дать 400 до того, как первый успеет сходить за меткой времени.
+        val keyStores = pdfSignRequest.signers.map { pdfSigner ->
+            // Валидация (@NotNull @Valid) отсекает null раньше, но тип
+            // nullable — оставляем защитный null-check как 400, не как NPE.
+            val signerRequest = pdfSigner.signer
+                ?: throw ClientException("signer must be specified")
+            kalkanWrapper.read(listOf(signerRequest))[0].also {
                 // п. 4 Правил №500/НҚ, если проверка включена конфигурацией.
-                certificateService.ensureSignerCertificateUsable(keyStoreWrapper.certificate)
-
-                val signature = PDSignature().apply {
-                    setFilter(PDSignature.FILTER_ADOBE_PPKLITE)
-                    setSubFilter(PDSignature.SUBFILTER_ETSI_CADES_DETACHED) // ETSI CADES
-                    setName(keyStoreWrapper.certificate.x509Certificate.subjectX500Principal.name)
-                    setLocation(pdfSigner.location)
-                    setReason(pdfSigner.reason)
-                    setContactInfo(pdfSigner.contactInfo)
-                    setSignDate(Calendar.getInstance())
-                }
-
-                document.addSignature(
-                    signature,
-                    PdfSignatureInterface(keyStoreWrapper, pdfSignRequest.isWithTsp, pdfSignRequest.tsaPolicy),
-                )
+                certificateService.ensureSignerCertificateUsable(it.certificate)
             }
-
-            val outputStream = ByteArrayOutputStream()
-            document.saveIncremental(outputStream)
-            PdfSignResponse(pdf = Base64.getEncoder().encodeToString(outputStream.toByteArray()))
         }
+
+        // PDFBox ставит одну подпись на сохранение («Only one signature may be
+        // added in a document»), поэтому у каждого подписанта своя инкрементная
+        // ревизия поверх предыдущей — как в PadesService и как доподписывают
+        // другие клиенты. Каждая следующая подпись покрывает предыдущие.
+        var pdfBytes = Base64.getDecoder().decode(pdfSignRequest.pdf)
+        pdfSignRequest.signers.zip(keyStores).forEach { (pdfSigner, keyStoreWrapper) ->
+            pdfBytes = signRevision(pdfBytes, pdfSigner, keyStoreWrapper, pdfSignRequest)
+        }
+        PdfSignResponse(pdf = Base64.getEncoder().encodeToString(pdfBytes))
     } catch (e: ApplicationException) {
         // Намеренный 400 (пустой ключ/пароль из KalkanWrapper, отсутствующий
         // signer) не заворачиваем в 500.
@@ -94,6 +85,33 @@ class PdfService(
     } catch (e: Exception) {
         log.error("Error signing PDF", e)
         throw ServerException("Error signing PDF: ${e.message}", e)
+    }
+
+    /** Одна подпись — одна инкрементная ревизия поверх [pdf]. */
+    private fun signRevision(
+        pdf: ByteArray,
+        pdfSigner: PdfSignRequest.PdfSigner,
+        keyStoreWrapper: KeyStoreWrapper,
+        request: PdfSignRequest,
+    ): ByteArray = Loader.loadPDF(pdf).use { document ->
+        val signature = PDSignature().apply {
+            setFilter(PDSignature.FILTER_ADOBE_PPKLITE)
+            setSubFilter(PDSignature.SUBFILTER_ETSI_CADES_DETACHED) // ETSI CADES
+            setName(keyStoreWrapper.certificate.x509Certificate.subjectX500Principal.name)
+            setLocation(pdfSigner.location)
+            setReason(pdfSigner.reason)
+            setContactInfo(pdfSigner.contactInfo)
+            setSignDate(Calendar.getInstance())
+        }
+
+        document.addSignature(
+            signature,
+            PdfSignatureInterface(keyStoreWrapper, request.isWithTsp, request.tsaPolicy),
+        )
+
+        val outputStream = ByteArrayOutputStream()
+        document.saveIncremental(outputStream)
+        outputStream.toByteArray()
     }
 
     /**
@@ -251,36 +269,31 @@ class PdfService(
             val now = Date()
 
             // Ищем первого полностью валидного подписанта. Непригодный signer →
-            // пробуем следующего; cert/validationDate ПОСЛЕДНЕЙ попытки (даже
-            // провальной по trust) отражаются в ответе — исходная семантика.
-            var valid = false
-            var certificateWrapper: CertificateWrapper? = null
-            var validationDate = now
-            var digestAlgReported: String? = null
+            // пробуем следующего; в ответе — ПОСЛЕДНЯЯ попытка, даже провальная:
+            // сертификат и вердикт по нему нужны и тогда, когда не сошлась
+            // подпись или метка, иначе причину отказа не назвать.
+            var reported: PdfSignerAttempt? = null
             for (si in signers) {
                 val attempt = verifyPdfSigner(si, certStore, withOcsp, withCrl, now, prepare) ?: continue
-                certificateWrapper = attempt.certificate
-                validationDate = attempt.validationDate
-                if (attempt.valid) {
-                    valid = true
-                    digestAlgReported = attempt.digest
-                    break
-                }
+                reported = attempt
+                if (attempt.valid) break
             }
 
             return PdfSignerInfo(
-                isValid = valid,
+                isValid = reported?.valid == true,
                 reason = signature.reason,
                 location = signature.location,
                 contactInfo = signature.contactInfo,
                 signDate = signature.signDate?.time,
-                certificate = certificateWrapper?.toCertificateInfo(validationDate, withOcsp, withCrl),
+                certificate = reported?.let { it.certificate.toCertificateInfo(it.validationDate, withOcsp, withCrl) },
                 // Keep your current semantics:
                 // - signatureAlgorithm shows PDF SubFilter (structure-level)
                 // - digestAlgorithm shows CMS digest OID (crypto-level)
                 signatureAlgorithm = signature.subFilter,
-                digestAlgorithm = digestAlgReported ?: "unknown",
+                digestAlgorithm = reported?.digest ?: "unknown",
                 coversWholeDocument = coversWholeDocument,
+                signatureIntact = reported?.intact,
+                timestampVerified = reported?.timestampVerified,
             )
         } catch (e: Exception) {
             log.error("Error verifying signature", e)
@@ -336,13 +349,22 @@ class PdfService(
         val certificate: CertificateWrapper,
         val validationDate: Date,
         val digest: String?,
+        /** Значение подписи сошлось с ключом сертификата и с содержимым. */
+        val intact: Boolean,
+        /** Метка времени подписи: `null` — не заявлена, `false` — заявлена, но не прошла. */
+        val timestampVerified: Boolean?,
     )
 
     /**
-     * Попытка проверить одного CMS-подписанта PDF. `null` — signer непригоден
-     * (нет cert'а / не прошёл криптопроверку / TSP заявлен, но не прошёл): цикл
-     * пробует следующего. Иначе результат с флагом [PdfSignerAttempt.valid]
-     * (true — крипто+TSP+trust ОК; false — trust не прошёл, но cert записан).
+     * Попытка проверить одного CMS-подписанта PDF. `null` — у подписанта нет
+     * сертификата в контейнере: проверять нечем, цикл пробует следующего.
+     * Иначе результат с флагом [PdfSignerAttempt.valid]: true — крипто, метка и
+     * доверие в порядке.
+     *
+     * Несошедшаяся подпись и непрошедшая метка — тоже результат, а не `null`:
+     * раньше такой подписант пропадал из ответа вместе с сертификатом, и слой
+     * AdES видел «сертификата нет» (NO_SIGNING_CERTIFICATE_FOUND) там, где на
+     * деле не сошлась криптография или не доверена TSA.
      */
     private fun verifyPdfSigner(
         si: SignerInformation,
@@ -356,33 +378,49 @@ class PdfService(
         if (certCollection == null || certCollection.isEmpty()) return null
         val x509 = certCollection.iterator().next() as X509Certificate
 
-        // Криптопроверка подписи CMS через Kalkan.
-        if (!si.verify(x509.publicKey, KalkanProvider.PROVIDER_NAME)) return null
+        // Криптопроверка подписи CMS через Kalkan. Несовпадение дайджеста
+        // содержимого Kalkan сообщает не `false`, а CMSException («content hash
+        // found in signed attributes different») — это тоже несошедшаяся подпись.
+        val intact = try {
+            si.verify(x509.publicKey, KalkanProvider.PROVIDER_NAME)
+        } catch (e: CMSException) {
+            log.warn("PDF signature does not verify: {}", e.message)
+            false
+        }
 
         // CAdES-T: при валидной TSP-метке её genTime — "момент истины" для срока
         // действия cert'а (RFC 5126). TSP заявлен, но не прошёл → подпись невалидна.
+        // Над несошедшейся подписью метку не проверяем: она её не спасёт.
         var validationDate = now
-        val verifiedTsp = extractAndVerifyTsp(si, withOcsp, withCrl)
-        when {
-            verifiedTsp != null && verifiedTsp.genTime != null -> validationDate = verifiedTsp.genTime
-            tspService.hasTimestampAttribute(si) -> {
-                log.warn("PDF signer has TSP attribute but verification failed")
-                return null
+        var timestampVerified: Boolean? = null
+        if (intact) {
+            val verifiedTsp = extractAndVerifyTsp(si, withOcsp, withCrl)
+            when {
+                verifiedTsp != null && verifiedTsp.genTime != null -> {
+                    validationDate = verifiedTsp.genTime
+                    timestampVerified = true
+                }
+                tspService.hasTimestampAttribute(si) -> {
+                    log.warn("PDF signer has TSP attribute but verification failed")
+                    timestampVerified = false
+                }
             }
         }
 
-        // Trust + revocation.
+        // Trust + revocation. Проверяем и у несошедшейся подписи: без вердикта
+        // по сертификату «подпись испорчена» не отличить от «сертификат не
+        // доверен».
         val certificateWrapper = CertificateWrapper(x509)
         // Момент проверки уже вычислен выше — отдаём его наружу вместе с
         // сертификатом: слою AdES не нужно выводить POE во второй раз.
         prepare(certificateWrapper, validationDate)
         certificateService.attachValidationData(certificateWrapper, withOcsp, withCrl)
-        if (!certificateWrapper.isValid(validationDate, withOcsp, withCrl, requireSigningKeyUsage = true)) {
-            return PdfSignerAttempt(false, certificateWrapper, validationDate, digest = null)
-        }
+        val certificateValid =
+            certificateWrapper.isValid(validationDate, withOcsp, withCrl, requireSigningKeyUsage = true)
 
-        val digest = try { si.digestAlgOID } catch (e: Exception) { null }
-        return PdfSignerAttempt(true, certificateWrapper, validationDate, digest)
+        val valid = intact && timestampVerified != false && certificateValid
+        val digest = if (valid) runCatching { si.digestAlgOID }.getOrNull() else null
+        return PdfSignerAttempt(valid, certificateWrapper, validationDate, digest, intact, timestampVerified)
     }
 
     /**

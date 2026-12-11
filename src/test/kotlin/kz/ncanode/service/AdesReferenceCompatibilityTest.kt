@@ -337,4 +337,36 @@ class AdesReferenceCompatibilityTest(
             result.signatures.first().signer.shouldNotBeNull().isValid shouldBe true
             result.signatures.last().signer.shouldNotBeNull().coversWholeDocument shouldBe true
         }
+
+    // Обратное направление для PDF: первую подпись поставил NCANode (тестовый
+    // ключ, PAdES-T), вторую со штампом — NCALayer через веб-API. На уже
+    // подписанном документе NCALayer новую страницу не добавляет даже при
+    // placement=newPage — штамп ложится в левый нижний угол последней страницы
+    // (VisibleSignaturePlacement.newPage проверяет getSignatureDictionaries).
+    val ncanodeFirstPdf = reference("pades/web-cosign-over-ncanode.pdf")
+    test("NCALayer stamps and co-signs our PAdES and both signatures hold")
+        .config(enabled = ncanodeFirstPdf != null) {
+            val result = padesService.verify(
+                PadesVerifyRequest().apply {
+                    pdf = ncanodeFirstPdf!!
+                    revocationCheck = fullCheck
+                },
+            )
+
+            result.signatures.size shouldBe 2
+            // Ревизия NCALayer со штампом — законная: она подписана, хвоста
+            // после неё нет.
+            result.subIndication shouldNotBe AdesSubIndication.DOCUMENT_MODIFIED
+
+            val ncalayer = result.signatures[1]
+            ncalayer.validationStatus shouldBe AdesValidationStatus.VALID
+            ncalayer.verifiedLevel shouldBe AdesLevel.T
+            ncalayer.signer.shouldNotBeNull().coversWholeDocument shouldBe true
+
+            // Наша подпись цела, но её тестовый корень под профилем reference
+            // не доверен: «не удалось проверить», а не «подпись плохая».
+            val ours = result.signatures[0]
+            ours.validationStatus shouldBe AdesValidationStatus.INDETERMINATE
+            ours.subIndication shouldNotBe AdesSubIndication.SIG_CRYPTO_FAILURE
+        }
 })

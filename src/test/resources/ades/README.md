@@ -22,6 +22,10 @@ ades/
                                                   подпись наша (тестовый ключ,
                                                   multiSignable), вторая — NCALayer
   pades/   web-t-stamp.pdf                      ← штамп NCALayer (placement: newPage)
+           web-cosign-over-ncanode.pdf          ← обратное направление: первая
+                                                  подпись наша (тестовый ключ,
+                                                  PAdES-T), вторая — NCALayer со
+                                                  штампом на последней странице
 ```
 
 Файлов может быть меньше — чем есть, тем и проверимся. Ценнее всего `lt` и
