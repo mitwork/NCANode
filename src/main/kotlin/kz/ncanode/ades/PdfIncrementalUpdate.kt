@@ -23,15 +23,18 @@ import org.slf4j.LoggerFactory
  * Отличить одно от другого нельзя по факту наличия хвоста — только по его
  * содержимому. Здесь реализована принятая политика: **хвост допустим, если он
  * добавляет только `/DSS` и невидимые поля подписи**. Всё прочее —
- * изменённые страницы, новые видимые аннотации, новые ключи каталога — делает
- * документ непокрытым, как и раньше.
+ * изменённые страницы, новые видимые аннотации, новые ключи каталога (кроме
+ * `/Extensions`, см. [catalogAddsOnlyAllowedEntries]) — делает документ
+ * непокрытым, как и раньше.
  *
  * Для сравнения разбираются два документа: файл целиком и его префикс длиной
  * по `/ByteRange` подписи (префикс — это и есть подписанная ревизия, тоже
  * корректный PDF).
  *
- * Замечание: валидатор NCALayer покрытие не проверяет вовсе, поэтому принимает
- * и подделку тоже. Здесь мы намеренно строже.
+ * Замечание: валидатор NCALayer до обновления декабря 2026 покрытие не
+ * проверял вовсе и принимал подделку тоже. Теперь проверяет — по объектам, а
+ * не по структуре, как мы, но с тем же набором разрешённых ключей каталога
+ * (`/DSS`, `/Extensions`) — и называет отказ `DOCUMENT_MODIFIED`.
  */
 object PdfIncrementalUpdate {
 
@@ -39,6 +42,10 @@ object PdfIncrementalUpdate {
     private val CERTS = COSName.getPDFName("Certs")
     private val CRLS = COSName.getPDFName("CRLs")
     private val OCSPS = COSName.getPDFName("OCSPs")
+    private val EXTENSIONS = COSName.getPDFName("Extensions")
+
+    /** Ключи, которые хвост вправе добавить в каталог. */
+    private val ALLOWED_NEW_CATALOG_ENTRIES = setOf(DSS, EXTENSIONS)
 
     /**
      * Допустимо ли покрытие документа подписями.
@@ -87,7 +94,7 @@ object PdfIncrementalUpdate {
                     // разрешённое обновление, а просто мусор в конце файла,
                     // и трактовать его как безобидный нельзя.
                     addsValidationMaterial(signed, current) &&
-                        catalogAddsOnlyDss(signed, current) &&
+                        catalogAddsOnlyAllowedEntries(signed, current) &&
                         pagesUnchanged(signed, current)
                 }
             }
@@ -120,11 +127,18 @@ object PdfIncrementalUpdate {
         listOf(CERTS, CRLS, OCSPS).sumOf { (dss.getDictionaryObject(it) as? COSArray)?.size() ?: 0 }
 
     /**
-     * В каталоге допустимо появление ровно одного нового ключа — `/DSS`.
+     * В каталоге допустимо появление только `/DSS` и `/Extensions`.
      * Так отсекаются, например, дописанные `/OpenAction` или `/Names`:
      * содержимое страниц они не меняют, но поведение документа — да.
+     *
+     * `/Extensions` — объявление расширений формата (ISO 32000-1 §7.12):
+     * вместе с `/DSS` Adobe, iText и библиотека DSS записывают туда `ESIC`,
+     * сообщая, что файл использует PAdES. На отображение и поведение
+     * документа оно не влияет. Без него продлённые чужими инструментами
+     * документы считались бы изменёнными — ровно эту ошибку НУЦ исправил у
+     * себя в декабре 2026 (у них разрешён тот же набор).
      */
-    private fun catalogAddsOnlyDss(signed: PDDocument, current: PDDocument): Boolean {
+    private fun catalogAddsOnlyAllowedEntries(signed: PDDocument, current: PDDocument): Boolean {
         val before = signed.documentCatalog.cosObject.keySet()
         val after = current.documentCatalog.cosObject.keySet()
 
@@ -134,8 +148,9 @@ object PdfIncrementalUpdate {
             return false
         }
         val added = after - before
-        if (added.any { it != DSS }) {
-            log.warn("Incremental update added catalog entries beyond /DSS: {}", added - DSS)
+        val disallowed = added - ALLOWED_NEW_CATALOG_ENTRIES
+        if (disallowed.isNotEmpty()) {
+            log.warn("Incremental update added catalog entries beyond /DSS and /Extensions: {}", disallowed)
             return false
         }
         return true

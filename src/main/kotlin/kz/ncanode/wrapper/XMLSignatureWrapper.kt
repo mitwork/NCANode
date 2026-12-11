@@ -9,6 +9,7 @@ import org.apache.xml.security.signature.XMLSignatureException
 import org.apache.xml.security.utils.Constants
 import org.apache.xml.security.transforms.Transform
 import org.apache.xml.security.transforms.Transforms
+import org.apache.xml.security.transforms.params.XPath2FilterContainer
 import org.apache.xml.security.utils.XMLUtils
 import org.slf4j.LoggerFactory
 import org.w3c.dom.DOMException
@@ -174,7 +175,24 @@ class XMLSignatureWrapper {
     }
 
     /**
-     * XPath, вырезающий из покрытия **все** подписи, а не только свою.
+     * Исключена ли из покрытия хотя бы одной ссылки на весь документ **каждая**
+     * подпись, а не только своя, — то есть выпущена ли подпись в режиме
+     * `multiSignable`. Такую подпись не ломают подписи, добавленные после неё.
+     */
+    fun excludesAllSignatures(): Boolean = try {
+        val signedInfo = xmlSignature.signedInfo
+        (0 until signedInfo.length).any { i ->
+            val ref = signedInfo.item(i)
+            val transforms = ref.transforms
+            ref.uri.isNullOrEmpty() && transforms != null &&
+                (0 until transforms.length).any { excludesAllSignatures(transforms.item(it)) }
+        }
+    } catch (e: XMLSecurityException) {
+        false
+    }
+
+    /**
+     * Трансформ, вырезающий из покрытия **все** подписи, а не только свою.
      *
      * Это единственное исключение из запрета на XPath: произвольное выражение
      * сужает node-set непредсказуемо (XML Signature Wrapping), поэтому
@@ -182,17 +200,50 @@ class XMLSignatureWrapper {
      * enveloped-signature, но действует на все подписи сразу — так документ с
      * несколькими подписями остаётся проверяемым для тех, кто не умеет
      * снимать более поздние подписи.
+     *
+     * Принимаются две формы:
+     *  - XPath Filter 2.0 `subtract` с [SUBTRACT_ALL_SIGNATURES_XPATH2] — так
+     *    режим `multiSignable` реализует NCALayer, и так же выпускаем мы;
+     *  - XPath 1.0 [EXCLUDE_ALL_SIGNATURES_XPATH] — так выпускал наш режим до
+     *    того, как стало известно решение НУЦ. Принимаем для уже выпущенных
+     *    документов.
+     *
+     * В обоих случаях префикс `ds` обязан означать пространство имён xmldsig:
+     * выражение вычисляется в контексте пространств имён своего элемента, и с
+     * `ds`, привязанным к чужому пространству, оно вырезало бы из покрытия
+     * произвольные элементы с локальным именем `Signature`.
      */
-    private fun excludesAllSignatures(transform: Transform): Boolean {
-        if (transform.uri != Transforms.TRANSFORM_XPATH) return false
-        val expression = transform.element
-            .getElementsByTagNameNS(Constants.SignatureSpecNS, "XPath")
-            .item(0)
-            ?.textContent
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-        return expression == EXCLUDE_ALL_SIGNATURES_XPATH
+    private fun excludesAllSignatures(transform: Transform): Boolean = when (transform.uri) {
+        Transforms.TRANSFORM_XPATH -> {
+            val xpath = singleChild(transform.element, Constants.SignatureSpecNS, "XPath")
+            xpath != null && bindsDsToXmldsig(xpath) && normalized(xpath.textContent) == EXCLUDE_ALL_SIGNATURES_XPATH
+        }
+        Transforms.TRANSFORM_XPATH2FILTER -> {
+            val xpath = singleChild(transform.element, XPath2FilterContainer.XPathFilter2NS, "XPath")
+            xpath != null && bindsDsToXmldsig(xpath) &&
+                xpath.getAttributeNS(null, "Filter") == "subtract" &&
+                normalized(xpath.textContent) == SUBTRACT_ALL_SIGNATURES_XPATH2
+        }
+        else -> false
     }
+
+    /**
+     * Единственный дочерний элемент трансформа, и он ожидаемого вида. Второй
+     * фильтр (например, `intersect` после `subtract`) меняет итоговый
+     * node-set, поэтому всё, кроме ровно одного выражения, отвергается.
+     */
+    private fun singleChild(parent: Element, namespace: String, localName: String): Element? {
+        val children = generateSequence(parent.firstChild) { it.nextSibling }
+            .filterIsInstance<Element>()
+            .toList()
+        val only = children.singleOrNull() ?: return null
+        return only.takeIf { it.namespaceURI == namespace && it.localName == localName }
+    }
+
+    private fun bindsDsToXmldsig(element: Element): Boolean =
+        element.lookupNamespaceURI("ds") == Constants.SignatureSpecNS
+
+    private fun normalized(text: String?): String? = text?.replace(Regex("\\s+"), " ")?.trim()
 
     companion object {
         private val log = LoggerFactory.getLogger(XMLSignatureWrapper::class.java)
@@ -210,8 +261,14 @@ class XMLSignatureWrapper {
          * (XPath, XSLT, base64, …) потенциально меняет node-set и не считается
          * покрывающим весь документ.
          */
-        /** Выражение, исключающее из покрытия все `ds:Signature`. */
+        /** XPath 1.0, исключающий из покрытия все `ds:Signature` (наша прежняя форма). */
         const val EXCLUDE_ALL_SIGNATURES_XPATH = "not(ancestor-or-self::ds:Signature)"
+
+        /**
+         * XPath Filter 2.0 (`Filter="subtract"`), исключающий из покрытия все
+         * `ds:Signature`, — форма режима `multiSignable` у NCALayer.
+         */
+        const val SUBTRACT_ALL_SIGNATURES_XPATH2 = "/descendant::ds:Signature"
 
         private val ALLOWED_WHOLE_DOC_TRANSFORMS = setOf(
             Transforms.TRANSFORM_ENVELOPED_SIGNATURE,

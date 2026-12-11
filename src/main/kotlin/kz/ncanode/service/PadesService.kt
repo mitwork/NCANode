@@ -13,6 +13,8 @@ import kz.ncanode.ades.PadesInspector
 import kz.ncanode.ades.PdfDocumentSecurityStore
 import kz.ncanode.ades.PdfIncrementalUpdate
 import kz.ncanode.dto.ades.AdesLevel
+import kz.ncanode.dto.ades.AdesSubIndication
+import kz.ncanode.dto.ades.AdesValidationStatus
 import kz.ncanode.dto.ades.PadesSignatureInfo
 import kz.ncanode.dto.request.PadesExtendRequest
 import kz.ncanode.dto.request.PadesSignBatchRequest
@@ -276,6 +278,7 @@ class PadesService(
             )
         }
 
+        val coverageAcceptable = PdfIncrementalUpdate.coverageAcceptable(pdfBytes)
         val valid = if (documentTimestamps == 0) {
             base.valid && bindingsValid
         } else {
@@ -283,12 +286,18 @@ class PadesService(
             // (все подписи валидны И покрытие документа приемлемо), но без
             // документных меток.
             signatures.all { it.signer?.isValid == true } &&
-                PdfIncrementalUpdate.coverageAcceptable(pdfBytes) &&
+                coverageAcceptable &&
                 bindingsValid
         }
 
+        // Покрытие — свойство документа, а не отдельной подписи: каждая из них
+        // может быть цела, а документ всё равно изменён после подписания. Без
+        // этого вердикта documentVerdict складывался бы только из подписей, и
+        // ответ противоречил бы сам себе: valid=false при validationStatus=VALID.
+        val coverageVerdict = AdesVerdict.Verdict(AdesValidationStatus.INVALID, AdesSubIndication.DOCUMENT_MODIFIED)
+            .takeUnless { coverageAcceptable }
         val documentVerdict = AdesVerdict.worst(
-            signatures.mapNotNull { signature ->
+            listOfNotNull(coverageVerdict) + signatures.mapNotNull { signature ->
                 signature.validationStatus?.let { AdesVerdict.Verdict(it, signature.subIndication) }
             },
         )

@@ -18,7 +18,7 @@
   improvements'ами (CRL cache, OCSP parallel, CAdES-T fixes, request log,
   health indicator). Сохранена для возможности PR'а в upstream
   malikzh/NCANode. v4 в upstream не пойдёт (другой язык).
-- **Состояние v4:** functional + 504 теста (+15 эталонов NCALayer, когда
+- **Состояние v4:** functional + 514 тестов (+20 эталонов NCALayer, когда
   боевая PKI отвечает) / **90% coverage**.
   CI/CD обновлён под Java 25 + actions из demo-pki-center.
   Batch endpoints (issue #212) реализованы для всех сервисов.
@@ -132,9 +132,11 @@ XAdES с ним пока несовместим, см. `ades-levels-plan.md`.
 упавший OCSP (quirk #28).
 
 Повышение уровня готовой подписи — `/{cades,xades,pades}/extend`, без ключа
-и без нового подписанта (у PAdES только LT и LTA). Нужно потому, что
-AdES-методы NCALayer живут только в его окнах: сайту через веб-сокет доступны
-лишь обычные CMS- и XML-подписи, то есть LT/LTA в браузере не получить.
+и без нового подписанта (у PAdES только LT и LTA). Изначальный мотив —
+AdES-методы NCALayer жили только в его окнах. С декабря 2026 его веб-сокет
+отдаёт сайтам и CAdES/XAdES/PAdES всех уровней (quirk #47), так что `extend`
+нужен для подписей от других клиентов и для повышения уровня позже момента
+подписи.
 
 Доподписание (подписант «вторым по маршруту»): для XAdES и PAdES — подать
 подписанный документ на подпись снова, для CAdES — `PATCH /cades/sign`
@@ -176,6 +178,7 @@ src/test/kotlin/kz/ncanode/
     CrlWarmupServiceTest               ← pure unit MockK
     CadesServiceIntegrationTest        ← B/T/LT/LTA, detached, негативы (18)
     XadesServiceIntegrationTest        ← B/T/LT/LTA enveloped (20)
+    XadesMultiSignableTest             ← multiSignable в форме NCALayer (quirk #47)
     PadesServiceIntegrationTest        ← B/T/LT/LTA, /DSS, видимая подпись,
                                          политика хвоста (22)
   ades/CadesInspectorTest              ← разбор уровня и привязки (7)
@@ -206,7 +209,7 @@ JWT/PDF/X509/PKCS12) начнёт возвращать `valid=false` из-за `
 NCA SDK 2.0 test pack, заменить p12 в `p12/`, сверить новый период валидности,
 обновить эту дату.
 
-504 теста (+15 эталонов NCALayer, когда боевая PKI отвечает) /
+514 тестов (+20 эталонов NCALayer, когда боевая PKI отвечает) /
 **90% line coverage**.
 
 ## test.pki.gov.kz — официальная тестовая PKI
@@ -234,7 +237,7 @@ REVOKED-ветка покрывается через mock'нутый `CrlIndex`,
 
 ```bash
 ./gradlew bootJar                # сборка
-./gradlew test                   # 504 теста + JaCoCo report
+./gradlew test                   # 514 тестов + JaCoCo report
 ./gradlew test jacocoTestReport  # явно
 
 java -jar build/libs/NCANode-4.0.0-SNAPSHOT.jar  # запуск приложения
@@ -1020,7 +1023,7 @@ AdES-часть берёт только из боевого набора, а B �
 гоняются `AdesReferenceCompatibilityTest` под профилем `reference`
 (боевые адреса).
 Спека включается целиком только при наличии файлов — иначе `CaService`
-тянул бы боевой бандл на каждом прогоне CI. Прогон: **15/15 проходят**.
+тянул бы боевой бандл на каждом прогоне CI. Прогон: **20/20 проходят** (с веб-API, quirk #47).
 
 Мелочь, но повторяемая: Kalkan — форк старого BC, геттеры `getDERObject()` /
 `getDEREncoded()` из Kotlin через property-access (`.dERObject`) НЕ
@@ -1240,6 +1243,58 @@ RSA-метки НУЦ на GOST-подписях, quirk #25); не требуе�
 прогон — 15/15 зелёные).
 
 
+### 47. Обновление NCALayer (декабрь 2026): веб-API AdES и что оно сломало у нас
+Бандлы NCALayer обновились 11.12.2026 (`knca_applet 0.5.1`,
+`NCALayerServices 0.8.5`, `knca_provider_util 0.9.6` с библиотекой
+`kz.gov.pki.ades`). Публичной документации нет, всё восстановлено по
+байткоду; формат запроса веб-сокета — `ades-levels-plan.md`, раздел «Веб-API
+NCALayer с декабря 2026». Тестовая страница — `scripts/ncalayer-ades.html`
+(вне git).
+
+- **XAdES `multiSignable` у NCALayer — XPath Filter 2.0**, а не наш XPath 1.0:
+  `Filter="subtract"`, `/descendant::ds:Signature`, без `enveloped-signature`.
+  Наша проверка покрытия знала только своё выражение и такие подписи
+  **отвергала**. Теперь `XMLSignatureWrapper` принимает обе формы дословно и
+  требует, чтобы `ds` указывал на xmldsig (иначе `subtract` вырезал бы из
+  покрытия произвольные `*:Signature`). Наш режим выпускает форму NCALayer,
+  стал параметром запроса `multiSignable`, конфиг —
+  `NCANODE_XADES_MULTI_SIGNABLE` (старое `NCANODE_XADES_EXCLUDE_SIGNATURES`
+  читается). Без параметра режим наследуется от подписей документа, если все
+  они `multiSignable`; доподписание документа с обычной подписью — WARN
+  (валидатор НУЦ ту подпись отвергнет, NCALayer сам в такой ситуации
+  отказывается подписывать).
+- ⚠️ **Kalkan регистрирует XPath Filter 2.0 под URI черновика**
+  `http://www.w3.org/2002/04/xmldsig-filter2` (`pkigovkz.xml` в
+  `kalkancrypt-xmldsig`), а в подписях — `.../2002/06/...`. Без ручной
+  регистрации («No handler installed for URI») такую подпись нельзя ни
+  создать, ни проверить, причём проверка покрытия молча возвращала `false`.
+  Регистрация — `KalkanConfiguration.loadXmlSecurity()`.
+- **PDF: `/Extensions` в хвосте допустим** (вместе с `/DSS`; одно
+  `/Extensions` без материала проверки — по-прежнему отказ). Его пишут Adobe,
+  iText и DSS при доведении до LT; НУЦ исправил у себя ту же ложную
+  «изменённость» — у них в каталоге разрешены ровно `/DSS` и `/Extensions`.
+- **`DOCUMENT_MODIFIED`** — новая подындикация (словарь НУЦ). PAdES с
+  недопустимым хвостом раньше отдавал `valid:false` при документном
+  `validationStatus: VALID`: вердикт документа собирался только из подписей,
+  а покрытие — свойство документа.
+- **Сверено на живых подписях** веб-API (CAdES-T, XAdES-T `multiSignable`,
+  PAdES-T со штампом на отдельной странице; боевой ключ, поэтому файлы
+  локальные): +5 кейсов в `AdesReferenceCompatibilityTest`, включая наше
+  доподписание поверх их XAdES и PDF. Контроль: на `v4` до правки та же
+  XAdES-подпись давала `valid: false`. Структура трансформа совпала с
+  реконструкцией по байткоду один в один; `xmlns:ds` на элементе фильтра
+  сериализатор опускает (объявлен выше, на `ds:Signature`) — поэтому
+  проверка привязки идёт через `lookupNamespaceURI`, а не по атрибуту.
+- ⚠️ Веб-сокет NCALayer сразу после подключения шлёт приветствие
+  `{"result":{"version":"1.4"}}` без `status`: ответом на запрос считать
+  только сообщение с `status`.
+- Не наши проблемы, но для сравнения вердиктов: их валидатор теперь
+  показывает статус TSA (`NOT_CHECKED | PASSED | FAILED`; у нас пока
+  `tsp: null`, quirk #25); «подписи информационных систем» — у них EKU
+  подписанта сверялся со списком категорий без шаблонов ИС, мы по EKU не
+  фильтруем (quirk #46).
+
+
 ## Что не покрыто тестами (≈441 line)
 
 | Пакет | % | Что осталось |
@@ -1265,7 +1320,7 @@ OCSP/CRL/TSP HTTP-bootstrap fixtures (заранее сохранённые `.bi
 
 ### 0. Довести `feature/ades-levels` (текущая задача)
 
-Совместимость проверена в обе стороны: эталоны NCALayer мы принимаем (15/15,
+Совместимость проверена в обе стороны: эталоны NCALayer мы принимаем (20/20,
 `AdesReferenceCompatibilityTest`), наши подписи его валидатор принимает
 (14/14 вручную, «Подтверждённый уровень» совпал с нашим `verifiedLevel` на
 каждом файле). Документация и `openapi.yml` обновлены. PR — mitwork/NCANode#12.

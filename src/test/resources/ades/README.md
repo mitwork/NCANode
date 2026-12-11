@@ -13,6 +13,12 @@ ades/
   xades/   b.xml   t.xml   lt.xml   lta.xml
   pades/   b.pdf   t.pdf   lt.pdf   lta.pdf
            visible.pdf                          ← видимая подпись с логотипом
+
+  — выпущенные через веб-API NCALayer (декабрь 2026), страницей
+    scripts/ncalayer-ades.html:
+  cades/   web-t.cms
+  xades/   web-t-multi.xml                      ← multiSignable: true
+  pades/   web-t-stamp.pdf                      ← штамп NCALayer (placement: newPage)
 ```
 
 Файлов может быть меньше — чем есть, тем и проверимся. Ценнее всего `lt` и

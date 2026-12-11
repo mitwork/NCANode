@@ -1443,6 +1443,7 @@ components:
           - CERT_REVOKED
           - REVOKED_NO_POE
           - REVOCATION_DATA_MISSING
+          - DOCUMENT_MODIFIED
         certificate:
           $ref: "#/components/schemas/CertificateInfo"
         tsp:
@@ -1488,6 +1489,7 @@ components:
           - CERT_REVOKED
           - REVOKED_NO_POE
           - REVOCATION_DATA_MISSING
+          - DOCUMENT_MODIFIED
         signatures:
           type: array
           items:
@@ -1552,6 +1554,14 @@ components:
           - TSA_GOST2015_POLICY
           - TSA_GOST_POLICY
           - TSA_GOSTGT_POLICY
+        multiSignable:
+          type: boolean
+          description: >-
+            Подпись не мешает подписям, добавленным после неё: ссылка исключает
+            из покрытия все ds:Signature (XPath Filter 2.0 subtract, как у
+            одноимённого параметра NCALayer). Не задан — наследуется от подписей
+            документа, если все они multiSignable, иначе берётся из
+            NCANODE_XADES_MULTI_SIGNABLE. Только для ENVELOPED.
       required:
       - signers
       - xml
@@ -1604,6 +1614,14 @@ components:
           - TSA_GOST2015_POLICY
           - TSA_GOST_POLICY
           - TSA_GOSTGT_POLICY
+        multiSignable:
+          type: boolean
+          description: >-
+            Подпись не мешает подписям, добавленным после неё: ссылка исключает
+            из покрытия все ds:Signature (XPath Filter 2.0 subtract, как у
+            одноимённого параметра NCALayer). Не задан — наследуется от подписей
+            документа, если все они multiSignable, иначе берётся из
+            NCANODE_XADES_MULTI_SIGNABLE. Только для ENVELOPED.
       required:
       - signers
       - xmls
@@ -2184,6 +2202,7 @@ components:
           - CERT_REVOKED
           - REVOKED_NO_POE
           - REVOCATION_DATA_MISSING
+          - DOCUMENT_MODIFIED
         signer:
           $ref: "#/components/schemas/PdfSignerInfo"
     PadesVerificationResponse:
@@ -2227,6 +2246,7 @@ components:
           - CERT_REVOKED
           - REVOKED_NO_POE
           - REVOCATION_DATA_MISSING
+          - DOCUMENT_MODIFIED
         signatures:
           type: array
           items:
@@ -2925,6 +2945,7 @@ components:
           - CERT_REVOKED
           - REVOKED_NO_POE
           - REVOCATION_DATA_MISSING
+          - DOCUMENT_MODIFIED
         certificates:
           type: array
           items:
@@ -2972,6 +2993,7 @@ components:
           - CERT_REVOKED
           - REVOKED_NO_POE
           - REVOCATION_DATA_MISSING
+          - DOCUMENT_MODIFIED
         signers:
           type: array
           items:

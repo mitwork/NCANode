@@ -4,12 +4,20 @@ import io.kotest.core.annotation.Condition
 import io.kotest.core.annotation.EnabledIf
 import io.kotest.core.spec.Spec
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import kz.ncanode.TestResources
 import kz.ncanode.dto.ades.AdesLevel
 import kz.ncanode.dto.certificate.CertificateRevocation
 import kz.ncanode.dto.request.CadesVerifyRequest
+import kz.ncanode.dto.request.PadesSignRequest
 import kz.ncanode.dto.request.PadesVerifyRequest
+import kz.ncanode.dto.request.SignerRequest
+import kz.ncanode.dto.request.XadesSignRequest
 import kz.ncanode.dto.request.XadesVerifyRequest
+import kz.ncanode.wrapper.DocumentWrapper
+import kz.ncanode.wrapper.XMLSignatureWrapper
+import org.w3c.dom.Element
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -183,4 +191,111 @@ class AdesReferenceCompatibilityTest(
             result.verifiedLevel shouldBe expected
         }
     }
+
+    // ---- Веб-API NCALayer (декабрь 2026): подписи, запрошенные сайтом ----
+    //
+    // Выпущены через веб-сокет (`kz.gov.pki.knca.basics`, `format: cades |
+    // xades | pades`) страницей `scripts/ncalayer-ades.html`. Отдельные файлы,
+    // а не замена прежних: путь через веб-API у NCALayer свой, и параметры
+    // там другие — `multiSignable` у XAdES, штамп у PAdES.
+
+    fun testSigner() = SignerRequest().apply {
+        key = TestResources.loadAsBase64("p12/individual_valid.p12")
+        password = TestResources.P12_PASSWORD
+    }
+
+    fun xmlSignatures(xml: String): List<Element> {
+        val nodes = DocumentWrapper(xml).document
+            .getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#", "Signature")
+        return (0 until nodes.length).map { nodes.item(it) as Element }
+    }
+
+    val webCades = reference("cades/web-t.cms")
+    test("CAdES T requested by a web page through NCALayer verifies").config(enabled = webCades != null) {
+        val result = cadesService.verify(
+            CadesVerifyRequest().apply {
+                cms = webCades!!
+                revocationCheck = fullCheck
+            },
+        )
+
+        result.valid shouldBe true
+        result.level shouldBe AdesLevel.T
+        result.verifiedLevel shouldBe AdesLevel.T
+    }
+
+    val webXades = reference("xades/web-t-multi.xml")?.let { String(Base64.getDecoder().decode(it)) }
+    test("XAdES T with multiSignable from NCALayer verifies").config(enabled = webXades != null) {
+        // До поддержки XPath Filter 2.0 эта подпись отвергалась проверкой
+        // покрытия: трансформ был вне белого списка.
+        val result = xadesService.verify(
+            XadesVerifyRequest().apply {
+                xml = webXades!!
+                revocationCheck = fullCheck
+            },
+        )
+
+        result.valid shouldBe true
+        result.level shouldBe AdesLevel.T
+        result.verifiedLevel shouldBe AdesLevel.T
+
+        val signature = XMLSignatureWrapper(xmlSignatures(webXades!!).single())
+        signature.coversWholeDocument() shouldBe true
+        signature.excludesAllSignatures() shouldBe true
+    }
+
+    test("our co-signature keeps an NCALayer multiSignable XAdES intact").config(enabled = webXades != null) {
+        // Доподписываем тестовым ключом без явного режима: он должен
+        // унаследоваться от подписи NCALayer. Полную проверку здесь не
+        // гоняем — под профилем reference тестовый ключ не доверен; важно,
+        // что подпись NCALayer проверяется «в лоб», без снятия нашей.
+        val cosigned = xadesService.sign(
+            XadesSignRequest().apply {
+                xml = webXades!!
+                signers = listOf(testSigner())
+                level = AdesLevel.B
+            },
+        ).xml.shouldNotBeNull()
+
+        val signatures = xmlSignatures(cosigned).map { XMLSignatureWrapper(it) }
+        signatures.size shouldBe 2
+        signatures.forEach { signature ->
+            signature.check() shouldBe true
+            signature.coversWholeDocument() shouldBe true
+            signature.excludesAllSignatures() shouldBe true
+        }
+    }
+
+    val webPades = reference("pades/web-t-stamp.pdf")
+    test("PAdES T with the stamp NCALayer draws itself verifies").config(enabled = webPades != null) {
+        val result = padesService.verify(
+            PadesVerifyRequest().apply {
+                pdf = webPades!!
+                revocationCheck = fullCheck
+            },
+        )
+
+        result.valid shouldBe true
+        result.level shouldBe AdesLevel.T
+        result.verifiedLevel shouldBe AdesLevel.T
+        result.signatures.single().signer.shouldNotBeNull().coversWholeDocument shouldBe true
+    }
+
+    test("our co-signature over a PDF stamped by NCALayer keeps the earlier signature valid")
+        .config(enabled = webPades != null) {
+            val cosigned = padesService.sign(
+                PadesSignRequest().apply {
+                    pdf = webPades!!
+                    signers = listOf(PadesSignRequest.PadesSigner().apply { signer = testSigner() })
+                    level = AdesLevel.B
+                },
+            ).pdf.shouldNotBeNull()
+
+            val result = padesService.verify(PadesVerifyRequest().apply { pdf = cosigned })
+            result.signatures.size shouldBe 2
+            // Подпись NCALayer цела и после нашей ревизии; документ покрыт
+            // последней подписью целиком.
+            result.signatures.first().signer.shouldNotBeNull().isValid shouldBe true
+            result.signatures.last().signer.shouldNotBeNull().coversWholeDocument shouldBe true
+        }
 })
