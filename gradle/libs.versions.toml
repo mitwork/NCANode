@@ -1,8 +1,8 @@
 [versions]
 kotlin = "2.5.0"
-springBoot = "4.2.0"
+springBoot = "4.2.1"
 springDependencyManagement = "1.1.7"
-kotest = "6.2.7"
+kotest = "6.3.0"
 mockk = "1.14.13"
 
 [libraries]
